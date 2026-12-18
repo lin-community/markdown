@@ -1,0 +1,292 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+@Test
+fun TestHeadingsSlugsAndToc(t: ^testing.Test) {
+	let md = "# Getting Started (v0.1.0) ###\n\nSetext Section\n--------------\n\n## `Code` & **AST** Overview\n\n### Duplicate\n\n#### Duplicate\n\n##### snake_case_heading\n\n###### Level Six #\n"
+	let blocks = Parse(md)
+	t.Equal(blocks.Len(), 7)
+
+	let toc = ExtractToc(blocks)
+	t.Equal(toc.Len(), 7)
+
+	t.Equal(toc[0].level, 1)
+	t.Equal(toc[0].title, "Getting Started (v0.1.0)")
+	t.Equal(toc[0].slug, "getting-started-v010")
+
+	t.Equal(toc[1].level, 2)
+	t.Equal(toc[1].title, "Setext Section")
+	t.Equal(toc[1].slug, "setext-section")
+
+	t.Equal(toc[2].level, 2)
+	t.Equal(toc[2].title, "Code & AST Overview")
+	t.Equal(toc[2].slug, "code-ast-overview")
+
+	t.Equal(toc[3].level, 3)
+	t.Equal(toc[3].slug, "duplicate")
+
+	t.Equal(toc[4].level, 4)
+	t.Equal(toc[4].slug, "duplicate-1")
+
+	t.Equal(toc[5].level, 5)
+	t.Equal(toc[5].slug, "snake_case_heading")
+
+	t.Equal(toc[6].level, 6)
+	t.Equal(toc[6].title, "Level Six")
+	t.Equal(toc[6].slug, "level-six")
+
+	let htmlWithIds = RenderHtml(blocks, RenderOptions{ headingIds: true })
+	t.Assert(htmlWithIds.IndexOf("<h1 id=\"getting-started-v010\">Getting Started (v0.1.0)</h1>") >= 0, "expected h1 with generated id")
+	t.Assert(htmlWithIds.IndexOf("<h2 id=\"code-ast-overview\"><code>Code</code> &amp; <strong>AST</strong> Overview</h2>") >= 0, "expected h2 with inline html and slug")
+	t.Assert(htmlWithIds.IndexOf("<h4 id=\"duplicate-1\">Duplicate</h4>") >= 0, "expected deduplicated heading id")
+}
+
+@Test
+fun TestIntrawordSnakeCaseAndInlineFormatting(t: ^testing.Test) {
+	let md = "Keep foo_bar_baz and __init__ or a__b__c intact, while _italic_, **strong**, __bold__, *em **both***, and ~~gone~~ work."
+	let blocks = Parse(md)
+	t.Equal(blocks.Len(), 1)
+
+	let html = RenderHtml(blocks, RenderOptions{})
+	t.Equal(html, "<p>Keep foo_bar_baz and <strong>init</strong> or a__b__c intact, while <em>italic</em>, <strong>strong</strong>, <strong>bold</strong>, <em>em <strong>both</strong></em>, and <del>gone</del> work.</p>\n")
+
+	// Pure snake_case identifier stays a single unsplit Text node
+	let identBlocks = Parse("snake_case_ident")
+	t.Equal(identBlocks.Len(), 1)
+	match identBlocks[0] {
+		.Paragraph(inlines) => {
+			t.Equal(inlines.Len(), 1)
+			match inlines[0] {
+				.Text(s) => t.Equal(s, "snake_case_ident")
+				_ => t.Fail("expected Inline.Text for snake_case_ident")
+			}
+		}
+		_ => t.Fail("expected Block.Paragraph")
+	}
+}
+
+@Test
+fun TestMultiBacktickCodeSpansEscapesAndBreaks(t: ^testing.Test) {
+	let md = """
+		Use ``code with ` tick`` and `` `wrapped` `` plus \\*literal\\*!  
+		Line two\\
+		Line three
+		Line four
+		"""
+	let html = ToHtml(md)
+	t.Equal(html, "<p>Use <code>code with ` tick</code> and <code>`wrapped`</code> plus *literal*!<br>\nLine two<br>\nLine three\nLine four</p>\n")
+
+	let xhtml = RenderHtml(Parse("Line A  \nLine B\n\n***\n"), RenderOptions{ xhtml: true })
+	t.Equal(xhtml, "<p>Line A<br />\nLine B</p>\n<hr />\n")
+}
+
+@Test
+fun TestQuadrupleBacktickFencesAndIndentedCode(t: ^testing.Test) {
+	let md = "````markdown\nHere is a nested fenced block:\n```lin\nlet x = 1 < 2\n```\n````\n\n~~~~txt\n~~~inner tilde~~~\n~~~~\n\n    indented_call(a & b)\n"
+	let blocks = Parse(md)
+	t.Equal(blocks.Len(), 3)
+
+	match blocks[0] {
+		.CodeBlock(info, code) => {
+			t.Equal(info, "markdown")
+			t.Equal(code, "Here is a nested fenced block:\n```lin\nlet x = 1 < 2\n```\n")
+		}
+		_ => t.Fail("expected outer 4-backtick CodeBlock")
+	}
+
+	match blocks[1] {
+		.CodeBlock(info, code) => {
+			t.Equal(info, "txt")
+			t.Equal(code, "~~~inner tilde~~~\n")
+		}
+		_ => t.Fail("expected outer 4-tilde CodeBlock")
+	}
+
+	match blocks[2] {
+		.CodeBlock(info, code) => {
+			t.Equal(info, "")
+			t.Equal(code, "indented_call(a & b)\n")
+		}
+		_ => t.Fail("expected indented CodeBlock")
+	}
+
+	let html = RenderHtml(blocks, RenderOptions{})
+	t.Assert(html.IndexOf("""
+		<pre><code class="language-markdown">Here is a nested fenced block:
+		```lin
+		let x = 1 &lt; 2
+		```
+		</code></pre>
+		""") >= 0, "expected escaped nested 3-backtick code block")
+	t.Assert(html.IndexOf("<pre><code>indented_call(a &amp; b)\n</code></pre>") >= 0, "expected escaped indented code block")
+}
+
+@Test
+fun TestNestedBlockQuotesListsAndGfmTaskLists(t: ^testing.Test) {
+	let md = "> Outer quote\n> > Nested quote\n>\n> - [x] Finish AST\n> - [ ] Ship v0.1.0\n\n3. Third\n   - Sub A\n   - Sub B\n4. Fourth\n"
+	let blocks = Parse(md)
+	t.Equal(blocks.Len(), 2)
+
+	// Inspect GFM task items inside blockquote
+	match blocks[0] {
+		.BlockQuote(qBlocks) => {
+			t.Equal(qBlocks.Len(), 3)
+			match qBlocks[2] {
+				.ListBlock(ordered, _, items) => {
+					t.Assert(!ordered, "task list should be unordered")
+					t.Equal(items.Len(), 2)
+					t.Assert(items[0].checked == .Some(true), "first task should be checked")
+					t.Assert(items[1].checked == .Some(false), "second task should be unchecked")
+				}
+				_ => t.Fail("expected ListBlock in blockquote")
+			}
+		}
+		_ => t.Fail("expected BlockQuote")
+	}
+
+	// Inspect ordered list starting at 3 with nested unordered sublist
+	match blocks[1] {
+		.ListBlock(ordered, startNum, items) => {
+			t.Assert(ordered, "expected ordered list")
+			t.Equal(startNum, 3)
+			t.Equal(items.Len(), 2)
+			t.Assert(items[0].checked == .None, "regular item should have checked == .None")
+			t.Equal(items[0].blocks.Len(), 2)
+		}
+		_ => t.Fail("expected outer ordered ListBlock")
+	}
+
+	let html = RenderHtml(blocks, RenderOptions{})
+	t.Assert(html.IndexOf("""
+		<blockquote>
+		<p>Outer quote</p>
+		<blockquote>
+		<p>Nested quote</p>
+		</blockquote>
+		""") >= 0, "expected nested blockquote HTML")
+	t.Assert(html.IndexOf("<li><input type=\"checkbox\" checked disabled> Finish AST</li>") >= 0, "expected checked task checkbox")
+	t.Assert(html.IndexOf("<li><input type=\"checkbox\" disabled> Ship v0.1.0</li>") >= 0, "expected unchecked task checkbox")
+	t.Assert(html.IndexOf("<ol start=\"3\">") >= 0, "expected ordered list start attribute")
+}
+
+@Test
+fun TestGfmTablesWithAlignmentsAndEscapedPipes(t: ^testing.Test) {
+	let md = "| Syntax | Center | Amount | Raw |\n| :--- | :---: | ---: | --- |\n| `a\\|b` | A \\| B | $100 | plain |\n| short | only |\n"
+	let blocks = Parse(md)
+	t.Equal(blocks.Len(), 1)
+
+	match blocks[0] {
+		.Table(aligns, headers, rows) => {
+			t.Equal(aligns.Len(), 4)
+			t.Assert(aligns[0] == TableAlign.Left, "col 0 should be Left")
+			t.Assert(aligns[1] == TableAlign.Center, "col 1 should be Center")
+			t.Assert(aligns[2] == TableAlign.Right, "col 2 should be Right")
+			t.Assert(aligns[3] == TableAlign.None, "col 3 should be None")
+			t.Equal(aligns[0].ToString(), "left")
+			t.Equal(aligns[1].ToString(), "center")
+			t.Equal(aligns[2].ToString(), "right")
+			t.Equal(aligns[3].ToString(), "none")
+			t.Equal(headers.Len(), 4)
+			t.Equal(rows.Len(), 2)
+			t.Equal(rows[0].Len(), 4)
+			t.Equal(rows[1].Len(), 4)
+		}
+		_ => t.Fail("expected Block.Table")
+	}
+
+	let html = RenderHtml(blocks, RenderOptions{})
+	let expected = "<table>\n<thead>\n<tr>\n<th align=\"left\">Syntax</th>\n<th align=\"center\">Center</th>\n<th align=\"right\">Amount</th>\n<th>Raw</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td align=\"left\"><code>a|b</code></td>\n<td align=\"center\">A | B</td>\n<td align=\"right\">$100</td>\n<td>plain</td>\n</tr>\n<tr>\n<td align=\"left\">short</td>\n<td align=\"center\">only</td>\n<td align=\"right\"></td>\n<td></td>\n</tr>\n</tbody>\n</table>\n"
+	t.Equal(html, expected)
+}
+
+@Test
+fun TestReferenceLinksImagesAndAutolinks(t: ^testing.Test) {
+	let md = "Read [Lin Docs][lin-docs], [Community][], and [Shortcut] or <https://lin-lang.org> & <hi@lin-lang.org>.\n\n![Lin *Logo*][logo]\n\n[LIN-DOCS]: https://lin-lang.org/docs \"Official Docs\"\n[community]: <https://github.com/lin-community> 'Lin Community'\n[shortcut]: /guide/quickstart\n[logo]: https://lin-lang.org/logo.png (Logo Title)\n"
+	let html = ToHtml(md)
+
+	t.Assert(html.IndexOf("<a href=\"https://lin-lang.org/docs\" title=\"Official Docs\">Lin Docs</a>") >= 0, "expected full reference link")
+	t.Assert(html.IndexOf("<a href=\"https://github.com/lin-community\" title=\"Lin Community\">Community</a>") >= 0, "expected collapsed reference link")
+	t.Assert(html.IndexOf("<a href=\"/guide/quickstart\">Shortcut</a>") >= 0, "expected shortcut reference link")
+	t.Assert(html.IndexOf("<a href=\"https://lin-lang.org\">https://lin-lang.org</a>") >= 0, "expected URI autolink")
+	t.Assert(html.IndexOf("<a href=\"mailto:hi@lin-lang.org\">hi@lin-lang.org</a>") >= 0, "expected email autolink")
+	t.Assert(html.IndexOf("<img src=\"https://lin-lang.org/logo.png\" alt=\"Lin Logo\" title=\"Logo Title\">") >= 0, "expected reference image with plain-text alt")
+}
+
+@Test
+fun TestXssSanitizationAndAllowUnsafeOption(t: ^testing.Test) {
+	let xssMd = "<script>alert(\"xss\")</script>\n\n[bad1](javascript:alert(1)) [bad2](JaVaScRiPt:alert(2)) [bad3](vbscript:msgbox(1)) [bad4](data:text/html,<script>alert(3)</script>) [bad5](j%61vascript:alert(4)) [bad6](&#106;avascript:alert(5))\n\n![badimg](javascript:evil()) ![svg](data:image/svg+xml,<svg/onload=alert(1)>) ![okimg](data:image/png;base64,AAAA)\n\n<javascript:alert(9)>\n"
+	let safeHtml = ToHtml(xssMd)
+
+	t.Assert(safeHtml.IndexOf("<script>") < 0, "raw <script> tag must be escaped")
+	t.Assert(safeHtml.IndexOf("&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;") >= 0, "expected HTML-escaped script text")
+	t.Assert(safeHtml.IndexOf("href=\"javascript:") < 0, "javascript: href must be blocked")
+	t.Assert(safeHtml.IndexOf("href=\"JaVaScRiPt:") < 0, "mixed-case javascript: href must be blocked")
+	t.Assert(safeHtml.IndexOf("vbscript:") < 0, "vbscript: href must be blocked")
+	t.Assert(safeHtml.IndexOf("data:text/html") < 0, "data:text/html must be blocked")
+	t.Assert(safeHtml.IndexOf("j%61vascript:") < 0, "percent-encoded javascript: scheme must be blocked")
+	t.Assert(safeHtml.IndexOf("&#106;avascript:") < 0 && safeHtml.IndexOf("&amp;#106;avascript:") < 0, "entity-obfuscated javascript: scheme must be blocked")
+	t.Assert(safeHtml.IndexOf("src=\"javascript:") < 0, "javascript: image src must be blocked")
+	t.Assert(safeHtml.IndexOf("image/svg+xml") < 0, "scriptable svg data URI must be blocked")
+	t.Assert(safeHtml.IndexOf("src=\"data:image/png;base64,AAAA\"") >= 0, "safe raster PNG data URI should be allowed")
+
+	// Opt-in allowUnsafeUrls preserves raw schemes while still HTML-escaping quotes/brackets
+	let rawBlocks = Parse("[legacy](javascript:void(0))")
+	let unsafeHtml = RenderHtml(rawBlocks, RenderOptions{ allowUnsafeUrls: true })
+	t.Equal(unsafeHtml, "<p><a href=\"javascript:void(0)\">legacy</a></p>\n")
+}
+
+@Test
+fun TestToPlainTextExtraction(t: ^testing.Test) {
+	let md = "# Welcome to **Lin**\n\nWrite `markdown` with [zero deps](https://example.com) and ![icon](icon.png)!\n\n---\n\n- First *item*\n- Second ~~old~~ item\n"
+	let blocks = Parse(md)
+	let plain = ToPlainText(blocks)
+	t.Equal(plain, """
+		Welcome to Lin
+
+		Write markdown with zero deps and icon!
+
+		First item
+		Second old item
+		""")
+}
+
+@Test
+fun TestBadgeLinksLooseListsParenOrderedAndUnicodeSlugs(t: ^testing.Test) {
+	// Clickable image badge + CRLF line endings + Unicode heading slug
+	let md = "# 纯 Lin 解析器\r\n\r\n[![CI](https://img.example.com/ci.svg \"Build\")](https://example.com/ci)\r\n\r\n1) First step\r\n\r\n   Continued paragraph\r\n2) Second step\r\n"
+	let blocks = Parse(md)
+	t.Equal(blocks.Len(), 3)
+
+	let toc = ExtractToc(blocks)
+	t.Equal(toc.Len(), 1)
+	t.Equal(toc[0].slug, "纯-lin-解析器")
+	t.Equal(toc[0].title, "纯 Lin 解析器")
+
+	let html = RenderHtml(blocks, RenderOptions{ headingIds: true })
+	t.Assert(html.IndexOf("<h1 id=\"纯-lin-解析器\">纯 Lin 解析器</h1>") >= 0, "expected unicode slug id")
+	t.Assert(html.IndexOf("<a href=\"https://example.com/ci\"><img src=\"https://img.example.com/ci.svg\" alt=\"CI\" title=\"Build\"></a>") >= 0, "expected nested badge image inside link")
+	t.Assert(html.IndexOf("""
+		<ol>
+		<li>
+		<p>First step</p>
+		<p>Continued paragraph</p>
+		</li>
+		<li>
+		<p>Second step</p>
+		</li>
+		</ol>
+		""") >= 0, "expected loose paren-ordered list HTML")
+}
+
+@Test
+fun TestAttributeBreakoutAndControlCharXssDefense(t: ^testing.Test) {
+	// Ensure quotes in URLs, titles, and code fence languages cannot break out of HTML attributes,
+	// and whitespace/control-char obfuscated schemes inside `<...>` destinations are blocked.
+	let md = "[click](https://example.com/?a=\"onclick=\"alert(1) \"title\"onmouseover=\"evil()\")\n\n[tabscheme](<  \tjava\tscript:alert(1)>)\n\n```lin\"onload=\"evil()\nlet ok = 1\n```\n"
+	let html = ToHtml(md)
+	t.Assert(html.IndexOf("\"onclick=\"") < 0, "double quotes in URL must be escaped")
+	t.Assert(html.IndexOf("\"onmouseover=\"") < 0, "double quotes in title must be escaped")
+	t.Assert(html.IndexOf("\"onload=\"") < 0, "double quotes in code fence info must be escaped")
+	t.Assert(html.IndexOf("<a href=\"\">tabscheme</a>") >= 0, "whitespace-split javascript scheme inside angle brackets must be blocked")
+}
