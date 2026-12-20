@@ -290,3 +290,125 @@ fun TestAttributeBreakoutAndControlCharXssDefense(t: ^testing.Test) {
 	t.Assert(html.IndexOf("\"onload=\"") < 0, "double quotes in code fence info must be escaped")
 	t.Assert(html.IndexOf("<a href=\"\">tabscheme</a>") >= 0, "whitespace-split javascript scheme inside angle brackets must be blocked")
 }
+
+fun BenchSampleMarkdown() -> String {
+	let sb = StringBuilder.New()
+	sb.Append("# Lin Markdown Guide\n\n")
+	sb.Append("A **fast** and *safe* parser with `inline code`, ~~old~~ text, [reference links][ref] and [inline](https://example.com \"title\").\n\n")
+	sb.Append("## Lists & Tasks\n\n- [x] Parse blocks\n- [ ] Render HTML\n  - nested item one\n  - nested item two\n\n")
+	sb.Append("1. First ordered\n2. Second ordered\n\n")
+	sb.Append("## Table\n\n| Name | Count | Note |\n| :--- | ---: | :---: |\n| alpha | 10 | ok |\n| beta | 20 | **bold** |\n\n")
+	sb.Append("```lin\npub fun Add(a: I64, b: I64) -> I64 {\n\ta + b\n}\n```\n\n")
+	sb.Append("> Quoted paragraph with _emphasis_ and `code`.\n>\n> > Nested quote\n\n")
+	sb.Append("---\n\n")
+	var i = 0
+	for i < 24 {
+		sb.Append("Paragraph ")
+		sb.AppendI64(i)
+		sb.Append(" with **bold**, *italic*, `code`, [a link](https://example.com/p/")
+		sb.AppendI64(i)
+		sb.Append(") and plain words filling the line for realistic scanning work.\n\n")
+		i += 1
+	}
+	sb.Append("[ref]: https://example.com/docs \"Docs\"\n")
+	sb.Build()
+}
+
+@Bench
+fun BenchMarkdownToHtml(b: ^testing.Bench) {
+	let doc = BenchSampleMarkdown()
+	b.SetBytes(doc.Len())
+	b.Iter(() => { b.Keep(ToHtml(doc)) })
+}
+
+@Bench
+fun BenchMarkdownInlineHeavy(b: ^testing.Bench) {
+	let sb = StringBuilder.New()
+	var i = 0
+	for i < 80 {
+		sb.Append("word")
+		sb.AppendI64(i)
+		sb.Append(" plain text segment **bold** and *italic* plus `code` and ")
+		i += 1
+	}
+	let doc = sb.Build()
+	b.SetBytes(doc.Len())
+	b.Iter(() => { b.Keep(ToHtml(doc)) })
+}
+
+@Test
+fun TestNestedListsHtmlBlocksEscapesAndUnclosedMarkers(t: ^testing.Test) {
+	// Deeply nested tight lists
+	let nestedHtml = ToHtml("- A\n  - B\n    - C\n      - D\n- E\n")
+	t.Assert(nestedHtml.IndexOf("""
+		<li>A
+		<ul>
+		<li>B
+		<ul>
+		<li>C
+		<ul>
+		<li>D</li>
+		</ul>
+		</li>
+		</ul>
+		</li>
+		</ul>
+		</li>
+		<li>E</li>
+		""") >= 0, "expected 4-level nested list HTML: " + nestedHtml)
+
+	// Raw HTML blocks are treated as paragraph text and safely escaped
+	let htmlBlock = ToHtml("<div class=\"x\">\n<b>hi</b>\n</div>\n")
+	t.Assert(htmlBlock.IndexOf("<div") < 0, "raw HTML block must not pass through")
+	t.Equal(htmlBlock, "<p>&lt;div class=&quot;x&quot;&gt;\n&lt;b&gt;hi&lt;/b&gt;\n&lt;/div&gt;</p>\n")
+	t.Equal(ToHtml("<!-- comment -->"), "<p>&lt;!-- comment --&gt;</p>\n")
+
+	// Unclosed inline markers fall back to literal text
+	t.Equal(ToHtml("*unclosed"), "<p>*unclosed</p>\n")
+	t.Equal(ToHtml("**bold"), "<p>**bold</p>\n")
+	t.Equal(ToHtml("~~strike"), "<p>~~strike</p>\n")
+	t.Equal(ToHtml("`code"), "<p>`code</p>\n")
+	t.Equal(ToHtml("[link](https://example.com"), "<p>[link](https://example.com</p>\n")
+	t.Equal(ToHtml("[unclosed"), "<p>[unclosed</p>\n")
+	t.Equal(ToHtml("_also unclosed"), "<p>_also unclosed</p>\n")
+	t.Equal(ToHtml("<https://example.com"), "<p>&lt;https://example.com</p>\n")
+	t.Equal(ToHtml("![unclosed alt"), "<p>![unclosed alt</p>\n")
+
+	// Unclosed fenced code consumes to end of document
+	let unclosedFence = "```lin\nlet x = 1\n"
+	let fenceBlocks = Parse(unclosedFence)
+	t.Equal(fenceBlocks.Len(), 1)
+	match fenceBlocks[0] {
+		.CodeBlock(info, code) => {
+			t.Equal(info, "lin")
+			t.Equal(code, "let x = 1\n")
+		}
+		_ => t.Fail("expected unclosed fence to produce CodeBlock")
+	}
+	t.Equal(RenderHtml(fenceBlocks, RenderOptions{}), "<pre><code class=\"language-lin\">let x = 1\n</code></pre>\n")
+
+	// Backslash escapes suppress block/inline markup and preserve non-punctuation backslash
+	let escaped = ToHtml("\\# not heading\n\\- not list\n\\> not quote\n\\*not italic\\*\n\\[not link\\](url)\n\\a\n")
+	t.Equal(escaped, "<p># not heading\n- not list\n&gt; not quote\n*not italic*\n[not link](url)\n\\a</p>\n")
+
+	// Table delimiter column-count mismatch is not parsed as a table
+	let badTable = Parse("| a | b |\n| --- | --- | --- |\n| c | d |\n")
+	t.Equal(badTable.Len(), 1)
+	match badTable[0] {
+		.Paragraph(_) => {}
+		_ => t.Fail("mismatched table delimiter columns must stay a paragraph")
+	}
+
+	// Tables without leading/trailing pipes parse correctly
+	let pipeTable = Parse("a | b\n--- | ---:\n1 | 2\n")
+	match pipeTable[0] {
+		.Table(aligns, headers, rows) => {
+			t.Equal(aligns.Len(), 2)
+			t.Assert(aligns[0] == TableAlign.None, "first column unaligned")
+			t.Assert(aligns[1] == TableAlign.Right, "second column right-aligned")
+			t.Equal(headers.Len(), 2)
+			t.Equal(rows.Len(), 1)
+		}
+		_ => t.Fail("expected pipeless table to parse as Table")
+	}
+}
