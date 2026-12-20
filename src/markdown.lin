@@ -1609,7 +1609,6 @@ fun ResolveDelimiters(initialTokens: List[InlineToken]) -> List[Inline] {
 		}
 
 		let useCnt: I64 = if cCh == b'~' {
-
 			2
 		} else if oCnt >= 2 && cCnt >= 2 {
 			2
