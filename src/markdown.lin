@@ -134,27 +134,36 @@ fun TrimLeftSpacesTabs(s: String) -> String {
 
 fun NormalizeInput(md: String) -> String {
 	let sb = StringBuilder.New()
-	var i = 0
 	let n = md.Len()
+	var i = 0
+	var chunkStart = 0
 	for i < n {
 		let b = md.ByteAt(i)
-		if b == 0 as U8 {
-			// CommonMark §2.3: replace U+0000 with U+FFFD
-			sb.AppendByte(0xEF as U8)
-			sb.AppendByte(0xBF as U8)
-			sb.AppendByte(0xBD as U8)
-			i += 1
-		} else if b == b'\r' {
-			if i + 1 < n && md.ByteAt(i + 1) == b'\n' {
-				i += 2
-			} else {
-				i += 1
+		if b == 0 as U8 || b == b'\r' {
+			if i > chunkStart {
+				sb.Append(md.Slice(chunkStart, i))
 			}
-			sb.AppendByte(b'\n')
-		} else {
-			sb.AppendByte(b)
-			i += 1
+			if b == 0 as U8 {
+				// CommonMark §2.3: replace U+0000 with U+FFFD
+				sb.AppendByte(0xEF as U8)
+				sb.AppendByte(0xBF as U8)
+				sb.AppendByte(0xBD as U8)
+				i += 1
+			} else {
+				sb.AppendByte(b'\n')
+				if i + 1 < n && md.ByteAt(i + 1) == b'\n' {
+					i += 2
+				} else {
+					i += 1
+				}
+			}
+			chunkStart = i
+			continue
 		}
+		i += 1
+	}
+	if chunkStart < n {
+		sb.Append(md.Slice(chunkStart, n))
 	}
 	sb.Build()
 }
@@ -1178,6 +1187,7 @@ fun ParseRawBlocks(lines: List[String], defs: Map[String, LinkDef]) -> List[RawB
 enum InlineToken {
 	Node(Inline)
 	Delim(U8, I64, I64, Bool, Bool)
+	Dead
 }
 
 struct CharClass {
@@ -1520,6 +1530,7 @@ fun TokensToInlines(tokens: List[InlineToken], startIdx: I64, endIdx: I64) -> Li
 					raw.Push(Inline.Text(RepeatByteStr(ch, cnt)))
 				}
 			}
+			.Dead => {}
 		}
 		i += 1
 	}
@@ -1527,7 +1538,7 @@ fun TokensToInlines(tokens: List[InlineToken], startIdx: I64, endIdx: I64) -> Li
 }
 
 fun ResolveDelimiters(initialTokens: List[InlineToken]) -> List[Inline] {
-	var tokens = initialTokens
+	let tokens = initialTokens
 	var closerIdx: I64 = 0
 
 	for closerIdx < tokens.Len() {
@@ -1598,6 +1609,7 @@ fun ResolveDelimiters(initialTokens: List[InlineToken]) -> List[Inline] {
 		}
 
 		let useCnt: I64 = if cCh == b'~' {
+
 			2
 		} else if oCnt >= 2 && cCnt >= 2 {
 			2
@@ -1614,31 +1626,33 @@ fun ResolveDelimiters(initialTokens: List[InlineToken]) -> List[Inline] {
 			Inline.Emphasis(innerNodes)
 		}
 
-		let nextTokens: List[InlineToken] = []
-		var k: I64 = 0
-		for k < foundOpener {
-			nextTokens.Push(tokens[k])
-			k += 1
-		}
+		// Collapse the matched pair in place to avoid copying the entire token list per match.
 		let remOpener = oCnt - useCnt
+		var writePos = foundOpener
 		if remOpener > 0 {
-			nextTokens.Push(InlineToken.Delim(cCh, remOpener, oOrig, oOpen, oClose))
+			tokens[writePos] = InlineToken.Delim(cCh, remOpener, oOrig, oOpen, oClose)
+			writePos += 1
 		}
-		nextTokens.Push(InlineToken.Node(wrapped))
-
-		let newCloserPos = nextTokens.Len()
+		tokens[writePos] = InlineToken.Node(wrapped)
+		writePos += 1
 		let remCloser = cCnt - useCnt
+		var newCloserPos = -1
 		if remCloser > 0 {
-			nextTokens.Push(InlineToken.Delim(cCh, remCloser, cOrig, cOpen, cClose))
+			tokens[writePos] = InlineToken.Delim(cCh, remCloser, cOrig, cOpen, cClose)
+			newCloserPos = writePos
+			writePos += 1
 		}
-		k = closerIdx + 1
-		for k < tokens.Len() {
-			nextTokens.Push(tokens[k])
-			k += 1
+		var deadIdx = writePos
+		for deadIdx <= closerIdx {
+			tokens[deadIdx] = InlineToken.Dead
+			deadIdx += 1
 		}
 
-		tokens = nextTokens
-		closerIdx = newCloserPos
+		if newCloserPos >= 0 {
+			closerIdx = newCloserPos
+		} else {
+			closerIdx += 1
+		}
 	}
 
 	TokensToInlines(tokens, 0, tokens.Len())
@@ -1914,8 +1928,17 @@ fun ParseInlines(src: String, defs: Map[String, LinkDef]) -> List[Inline] {
 			continue
 		}
 
-		textBuf.AppendByte(b)
+		// 8. Plain text: batch contiguous non-special bytes into a single slice append
+		let runStart = i
 		i += 1
+		for i < n {
+			let nb = src.ByteAt(i)
+			if nb == b'\\' || nb == b'\n' || nb == b'`' || nb == b'<' || nb == b'!' || nb == b'[' || nb == b'*' || nb == b'_' || nb == b'~' {
+				break
+			}
+			i += 1
+		}
+		textBuf.Append(src.Slice(runStart, i))
 	}
 
 	let tail = textBuf.Build()
@@ -2069,21 +2092,32 @@ pub fun Parse(md: String) -> List[Block] {
 /// Escapes `<`, `>`, `&`, and `"` for safe inclusion in HTML text and double-quoted attributes.
 pub fun EscapeHtml(s: String) -> String {
 	let sb = StringBuilder.New()
+	let n = s.Len()
 	var i: I64 = 0
-	for i < s.Len() {
+	var chunkStart = 0
+	for i < n {
 		let b = s.ByteAt(i)
-		if b == b'&' {
-			sb.Append("&amp;")
-		} else if b == b'<' {
-			sb.Append("&lt;")
-		} else if b == b'>' {
-			sb.Append("&gt;")
-		} else if b == b'"' {
-			sb.Append("&quot;")
-		} else {
-			sb.AppendByte(b)
+		if b == b'&' || b == b'<' || b == b'>' || b == b'"' {
+			if i > chunkStart {
+				sb.Append(s.Slice(chunkStart, i))
+			}
+			if b == b'&' {
+				sb.Append("&amp;")
+			} else if b == b'<' {
+				sb.Append("&lt;")
+			} else if b == b'>' {
+				sb.Append("&gt;")
+			} else {
+				sb.Append("&quot;")
+			}
+			i += 1
+			chunkStart = i
+			continue
 		}
 		i += 1
+	}
+	if chunkStart < n {
+		sb.Append(s.Slice(chunkStart, n))
 	}
 	sb.Build()
 }
