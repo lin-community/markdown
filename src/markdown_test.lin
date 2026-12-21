@@ -1,6 +1,7 @@
 @file:When(BuildTarget.IS_TEST)
 
 import std.testing
+import std.time
 
 @Test
 fun TestHeadingsSlugsAndToc(t: ^testing.Test) {
@@ -334,6 +335,150 @@ fun BenchMarkdownInlineHeavy(b: ^testing.Bench) {
 	let doc = sb.Build()
 	b.SetBytes(doc.Len())
 	b.Iter(() => { b.Keep(ToHtml(doc)) })
+}
+
+fun CountSubstring(s: String, sub: String) -> I64 {
+	s.Split(sub).Len() - 1
+}
+
+@Test
+fun TestNestedBracketParsingLinearAndMalformedPatterns(t: ^testing.Test) {
+	// Nested link brackets previously caused exponential backtracking (2^N).
+	let n: I64 = 160
+	let linkSb = StringBuilder.New()
+	var i: I64 = 0
+	for i < n {
+		linkSb.Append("[")
+		i += 1
+	}
+	linkSb.Append("x")
+	i = 0
+	for i < n {
+		linkSb.Append("](u)")
+		i += 1
+	}
+	let nestedLinks = linkSb.Build()
+	let t0 = time.NowNanos()
+	let nestedHtml = ToHtml(nestedLinks)
+	let elapsed = time.NowNanos() - t0
+	t.Assert(elapsed < 5_000_000_000, "nested link brackets must complete in bounded time")
+	t.Assert(nestedHtml.IndexOf("<a href=\"u\">x</a>") >= 0, "innermost nested link must be preserved")
+	t.Equal(CountSubstring(nestedHtml, "<a "), 1)
+	t.Assert(nestedHtml.Len() < nestedLinks.Len() + 100, "nested link output must stay bounded")
+
+	// Deep malformed/unclosed and balanced square brackets must stay linear and bounded.
+	let m: I64 = 10000
+	let unclosedSb = StringBuilder.New()
+	i = 0
+	for i < m {
+		unclosedSb.Append("[")
+		i += 1
+	}
+	unclosedSb.Append("x")
+	let unclosed = unclosedSb.Build()
+	let t1 = time.NowNanos()
+	let unclosedHtml = ToHtml(unclosed)
+	let unclosedElapsed = time.NowNanos() - t1
+	t.Assert(unclosedElapsed < 5_000_000_000, "unclosed bracket scan must complete in bounded time")
+	t.Equal(unclosedHtml, "<p>" + unclosed + "</p>\n")
+
+	let balancedSb = StringBuilder.New()
+	i = 0
+	for i < m {
+		balancedSb.Append("[")
+		i += 1
+	}
+	balancedSb.Append("x")
+	i = 0
+	for i < m {
+		balancedSb.Append("]")
+		i += 1
+	}
+	let balanced = balancedSb.Build()
+	let t2 = time.NowNanos()
+	let balancedHtml = ToHtml(balanced)
+	let balancedElapsed = time.NowNanos() - t2
+	t.Assert(balancedElapsed < 5_000_000_000, "balanced bracket scan must complete in bounded time")
+	t.Equal(balancedHtml, "<p>" + balanced + "</p>\n")
+
+	// Reference definitions must not reintroduce quadratic label normalization on oversized labels.
+	let refDoc = "[ref]: /u\n\n" + balanced
+	let t3 = time.NowNanos()
+	let refHtml = ToHtml(refDoc)
+	let refElapsed = time.NowNanos() - t3
+	t.Assert(refElapsed < 5_000_000_000, "bracket scan with reference defs must stay bounded")
+	t.Equal(refHtml, "<p>" + balanced + "</p>\n")
+
+	// Normal nested bracket semantics remain intact.
+	t.Equal(ToHtml("[a [b] c](u)"), "<p><a href=\"u\">a [b] c</a></p>\n")
+	t.Equal(ToHtml("[a [b](u) c](v)"), "<p>[a <a href=\"u\">b</a> c](v)</p>\n")
+	t.Equal(ToHtml("[[[[x"), "<p>[[[[x</p>\n")
+	t.Equal(ToHtml("[[[[x]]]](u)"), "<p><a href=\"u\">[[[x]]]</a></p>\n")
+}
+
+@Test
+fun TestDeepRecursionGuardsForBlocksAndInlines(t: ^testing.Test) {
+	// Deeply nested blockquotes must be capped instead of overflowing the stack.
+	let deepQuote = "> ".Repeat(400) + "deep"
+	let t0 = time.NowNanos()
+	let quoteHtml = ToHtml(deepQuote)
+	let quoteElapsed = time.NowNanos() - t0
+	t.Assert(quoteElapsed < 5_000_000_000, "deep blockquote parse must complete in bounded time")
+	let quoteDepth = CountSubstring(quoteHtml, "<blockquote>")
+	t.Assert(quoteDepth >= 1 && quoteDepth <= 64, "blockquote nesting must be depth-limited, got " + quoteDepth.ToString())
+	t.Assert(quoteHtml.IndexOf("deep") >= 0, "deep blockquote content must still render")
+	t.Assert(quoteHtml.IndexOf("&gt;") >= 0, "markers past the depth cap must fall back to literal text")
+
+	// Deeply nested lists must also be capped.
+	let listSb = StringBuilder.New()
+	var d: I64 = 0
+	for d < 180 {
+		var k: I64 = 0
+		for k < d * 2 {
+			listSb.AppendByte(b' ')
+			k += 1
+		}
+		listSb.Append("- item\n")
+		d += 1
+	}
+	let listHtml = ToHtml(listSb.Build())
+	let listDepth = CountSubstring(listHtml, "<ul>")
+	t.Assert(listDepth >= 1 && listDepth <= 64, "list nesting must be depth-limited, got " + listDepth.ToString())
+
+	// Deeply nested inline images stay iterative and produce bounded output.
+	let imgSb = StringBuilder.New()
+	imgSb.Append("![")
+	var j: I64 = 0
+	for j < 200 {
+		imgSb.Append("![a")
+		j += 1
+	}
+	imgSb.Append("x")
+	j = 0
+	for j < 200 {
+		imgSb.Append("](u)")
+		j += 1
+	}
+	let imgHtml = ToHtml(imgSb.Build())
+	t.Equal(CountSubstring(imgHtml, "<img "), 1)
+	t.Assert(imgHtml.Len() < 2000, "deep nested image output must stay bounded")
+
+	// Deep emphasis nesting must not overflow rendering recursion.
+	let emSb = StringBuilder.New()
+	var e: I64 = 0
+	for e < 200 {
+		emSb.Append("*_")
+		e += 1
+	}
+	emSb.Append("x")
+	e = 0
+	for e < 200 {
+		emSb.Append("_*")
+		e += 1
+	}
+	let emHtml = ToHtml(emSb.Build())
+	t.Assert(emHtml.IndexOf("x") >= 0, "deep emphasis content must still render")
+	t.Assert(emHtml.Len() < 10000, "deep emphasis output must stay bounded")
 }
 
 @Test

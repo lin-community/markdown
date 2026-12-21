@@ -907,7 +907,7 @@ fun CanInterruptTableBody(line: String) -> Bool {
 	false
 }
 
-fun ParseRawBlocks(lines: List[String], defs: Map[String, LinkDef]) -> List[RawBlock] {
+fun ParseRawBlocks(lines: List[String], defs: Map[String, LinkDef], depth: I64) -> List[RawBlock] {
 	let out: List[RawBlock] = []
 	var i: I64 = 0
 	let n = lines.Len()
@@ -982,31 +982,33 @@ fun ParseRawBlocks(lines: List[String], defs: Map[String, LinkDef]) -> List[RawB
 			continue
 		}
 
-		// 6. Blockquote (`>`)
-		if let .Some(firstInner) = TryStripBlockQuote(line) {
-			let innerLines: List[String] = [firstInner]
-			i += 1
-			for i < n {
-				if let .Some(nextInner) = TryStripBlockQuote(lines[i]) {
-					innerLines.Push(nextInner)
-					i += 1
-				} else if !IsBlankLine(lines[i]) && !IsBlankLine(innerLines[innerLines.Len() - 1]) && !CanInterruptParagraph(lines, i) {
-					// Lazy continuation line when previous inner line was plain text
-					let prevInner = innerLines[innerLines.Len() - 1]
-					let prevIsSpecial = IsThematicBreak(prevInner) || TryParseAtxHeading(prevInner) != .None || TryParseFenceOpen(prevInner) != .None
-					if !prevIsSpecial {
-						innerLines.Push(lines[i])
+		// 6. Blockquote (`>`) — bounded nesting depth; deeper markers fall back to paragraph text
+		if depth < MAX_BLOCK_DEPTH {
+			if let .Some(firstInner) = TryStripBlockQuote(line) {
+				let innerLines: List[String] = [firstInner]
+				i += 1
+				for i < n {
+					if let .Some(nextInner) = TryStripBlockQuote(lines[i]) {
+						innerLines.Push(nextInner)
 						i += 1
+					} else if !IsBlankLine(lines[i]) && !IsBlankLine(innerLines[innerLines.Len() - 1]) && !CanInterruptParagraph(lines, i) {
+						// Lazy continuation line when previous inner line was plain text
+						let prevInner = innerLines[innerLines.Len() - 1]
+						let prevIsSpecial = IsThematicBreak(prevInner) || TryParseAtxHeading(prevInner) != .None || TryParseFenceOpen(prevInner) != .None
+						if !prevIsSpecial {
+							innerLines.Push(lines[i])
+							i += 1
+						} else {
+							break
+						}
 					} else {
 						break
 					}
-				} else {
-					break
 				}
+				let innerBlocks = ParseRawBlocks(innerLines, defs, depth + 1)
+				out.Push(RawBlock.BlockQuote(innerBlocks))
+				continue
 			}
-			let innerBlocks = ParseRawBlocks(innerLines, defs)
-			out.Push(RawBlock.BlockQuote(innerBlocks))
-			continue
 		}
 
 		// 7. GFM Pipe Table
@@ -1041,94 +1043,96 @@ fun ParseRawBlocks(lines: List[String], defs: Map[String, LinkDef]) -> List[RawB
 			continue
 		}
 
-		// 8. List (`-`, `*`, `+`, `1.`, `1)`) + GFM Task Lists
-		if let .Some(firstMarker) = TryParseListMarker(line) {
-			let listOrdered = firstMarker.ordered
-			let listDelim = firstMarker.delim
-			let listStartNum = firstMarker.startNum
-			let items: List[RawListItem] = []
-
-			for i < n {
-				let curMarker = match TryParseListMarker(lines[i]) {
-					.None => break
-					.Some(m) => m
-				}
-				if curMarker.ordered != listOrdered || curMarker.delim != listDelim { break }
-
-				let itemLines: List[String] = [curMarker.firstLine]
-				let contentIndent = curMarker.contentIndent
-				i += 1
+		// 8. List (`-`, `*`, `+`, `1.`, `1)`) + GFM Task Lists — bounded nesting depth
+		if depth < MAX_BLOCK_DEPTH {
+			if let .Some(firstMarker) = TryParseListMarker(line) {
+				let listOrdered = firstMarker.ordered
+				let listDelim = firstMarker.delim
+				let listStartNum = firstMarker.startNum
+				let items: List[RawListItem] = []
 
 				for i < n {
-					let sub = lines[i]
-					if IsBlankLine(sub) {
-						// Look ahead past consecutive blank lines
-						var look = i
-						for look < n && IsBlankLine(lines[look]) {
-							look += 1
-						}
-						if look >= n {
-							i = look
+					let curMarker = match TryParseListMarker(lines[i]) {
+						.None => break
+						.Some(m) => m
+					}
+					if curMarker.ordered != listOrdered || curMarker.delim != listDelim { break }
+
+					let itemLines: List[String] = [curMarker.firstLine]
+					let contentIndent = curMarker.contentIndent
+					i += 1
+
+					for i < n {
+						let sub = lines[i]
+						if IsBlankLine(sub) {
+							// Look ahead past consecutive blank lines
+							var look = i
+							for look < n && IsBlankLine(lines[look]) {
+								look += 1
+							}
+							if look >= n {
+								i = look
+								break
+							}
+							let afterBlankInd = CountIndent(lines[look])
+							if afterBlankInd.0 >= contentIndent {
+								// Blank lines belong inside this list item
+								for i < look {
+									itemLines.Push("")
+									i += 1
+								}
+								continue
+							}
+							// Otherwise this item ends; consume separating blank lines if next line continues same list
+							if let .Some(nextM) = TryParseListMarker(lines[look]) {
+								if nextM.ordered == listOrdered && nextM.delim == listDelim {
+									i = look
+								}
+							}
 							break
 						}
-						let afterBlankInd = CountIndent(lines[look])
-						if afterBlankInd.0 >= contentIndent {
-							// Blank lines belong inside this list item
-							for i < look {
-								itemLines.Push("")
-								i += 1
-							}
-							continue
-						}
-						// Otherwise this item ends; consume separating blank lines if next line continues same list
-						if let .Some(nextM) = TryParseListMarker(lines[look]) {
-							if nextM.ordered == listOrdered && nextM.delim == listDelim {
-								i = look
-							}
-						}
-						break
-					}
 
-					let subInd = CountIndent(sub)
-					if subInd.0 >= contentIndent {
-						itemLines.Push(StripColumns(sub, contentIndent))
-						i += 1
-					} else {
-						// Check if unindented line starts a sibling item or interrupting block
-						if CanInterruptParagraph(lines, i) || TryParseListMarker(sub) != .None { break }
-						// Lazy paragraph continuation inside list item (only if previous line was non-blank)
-						if itemLines.Len() > 0 && !IsBlankLine(itemLines[itemLines.Len() - 1]) {
-							itemLines.Push(TrimLeftSpacesTabs(sub))
+						let subInd = CountIndent(sub)
+						if subInd.0 >= contentIndent {
+							itemLines.Push(StripColumns(sub, contentIndent))
 							i += 1
 						} else {
-							break
+							// Check if unindented line starts a sibling item or interrupting block
+							if CanInterruptParagraph(lines, i) || TryParseListMarker(sub) != .None { break }
+							// Lazy paragraph continuation inside list item (only if previous line was non-blank)
+							if itemLines.Len() > 0 && !IsBlankLine(itemLines[itemLines.Len() - 1]) {
+								itemLines.Push(TrimLeftSpacesTabs(sub))
+								i += 1
+							} else {
+								break
+							}
 						}
 					}
-				}
 
-				// Detect GFM task list prefix (`[ ]`, `[x]`, `[X]`) on first non-empty line if at line 0
-				var checked: ?Bool = .None
-				if itemLines.Len() > 0 {
-					let fl = itemLines[0]
-					if fl.StartsWith("[ ]") || fl.StartsWith("[x]") || fl.StartsWith("[X]") {
-						if fl.Len() == 3 {
-							let mark = fl.ByteAt(1)
-							checked = .Some(mark == b'x' || mark == b'X')
-							itemLines[0] = ""
-						} else if IsSpaceOrTab(fl.ByteAt(3)) {
-							let mark = fl.ByteAt(1)
-							checked = .Some(mark == b'x' || mark == b'X')
-							itemLines[0] = fl.Slice(4, fl.Len())
+					// Detect GFM task list prefix (`[ ]`, `[x]`, `[X]`) on first non-empty line if at line 0
+					var checked: ?Bool = .None
+					if itemLines.Len() > 0 {
+						let fl = itemLines[0]
+						if fl.StartsWith("[ ]") || fl.StartsWith("[x]") || fl.StartsWith("[X]") {
+							if fl.Len() == 3 {
+								let mark = fl.ByteAt(1)
+								checked = .Some(mark == b'x' || mark == b'X')
+								itemLines[0] = ""
+							} else if IsSpaceOrTab(fl.ByteAt(3)) {
+								let mark = fl.ByteAt(1)
+								checked = .Some(mark == b'x' || mark == b'X')
+								itemLines[0] = fl.Slice(4, fl.Len())
+							}
 						}
 					}
+
+					let itemBlocks = ParseRawBlocks(itemLines, defs, depth + 1)
+					items.Push(RawListItem{ checked: checked; blocks: itemBlocks })
 				}
 
-				let itemBlocks = ParseRawBlocks(itemLines, defs)
-				items.Push(RawListItem{ checked: checked; blocks: itemBlocks })
+				out.Push(RawBlock.ListBlock(listOrdered, listStartNum, items))
+				continue
 			}
-
-			out.Push(RawBlock.ListBlock(listOrdered, listStartNum, items))
-			continue
 		}
 
 		// 9. Reference Link Definition (`[id]: https://... "Title"`)
@@ -1184,10 +1188,19 @@ fun ParseRawBlocks(lines: List[String], defs: Map[String, LinkDef]) -> List[RawB
 // Phase 2: Inline Parser, Delimiter Stack & GitHub-Style Heading Slugs
 // ============================================================================
 
+const MAX_INLINE_DEPTH: I64 = 64
+const MAX_BLOCK_DEPTH: I64 = 64
+
 enum InlineToken {
-	Node(Inline)
+	Node(Inline, I64)
 	Delim(U8, I64, I64, Bool, Bool)
+	Bracket(Bool, Bool, I64)
 	Dead
+}
+
+struct ResolvedInlines {
+	nodes: List[Inline]
+	depth: I64
 }
 
 struct CharClass {
@@ -1371,48 +1384,6 @@ fun TryParseAutolink(src: String, pos: I64) -> ?struct(Inline, I64) {
 	.None
 }
 
-/// Finds matching `]` for `[` at `openBracketPos`, respecting code spans, escapes, and nested `[...]`.
-fun FindMatchingBracket(src: String, openBracketPos: I64) -> I64 {
-	var i = openBracketPos + 1
-	let n = src.Len()
-	var depth: I64 = 1
-	for i < n {
-		let b = src.ByteAt(i)
-		if b == b'\\' && i + 1 < n {
-			i += 2
-			continue
-		}
-		if b == b'`' {
-			var tickLen: I64 = 0
-			let tickStart = i
-			for i < n && src.ByteAt(i) == b'`' {
-				tickLen += 1
-				i += 1
-			}
-			let closeTick = FindClosingBackticks(src, i, tickLen)
-			if closeTick >= 0 {
-				i = closeTick + tickLen
-			} else {
-				i = tickStart + tickLen
-			}
-			continue
-		}
-		if b == b'[' {
-			depth += 1
-			i += 1
-			continue
-		}
-		if b == b']' {
-			depth -= 1
-			if depth == 0 { return i }
-			i += 1
-			continue
-		}
-		i += 1
-	}
-	-1
-}
-
 /// Parses `(url "title")` immediately starting at `(` at `parenPos`.
 fun TryParseInlineLinkParens(src: String, parenPos: I64) -> ?struct(String, String, I64) {
 	if parenPos >= src.Len() || src.ByteAt(parenPos) != b'(' { return .None }
@@ -1519,25 +1490,40 @@ fun RepeatByteStr(ch: U8, count: I64) -> String {
 	sb.Build()
 }
 
-fun TokensToInlines(tokens: List[InlineToken], startIdx: I64, endIdx: I64) -> List[Inline] {
+fun TokensToInlines(tokens: List[InlineToken], startIdx: I64, endIdx: I64) -> ResolvedInlines {
 	let raw: List[Inline] = []
+	var maxDepth: I64 = 0
 	var i = startIdx
 	for i < endIdx {
 		match tokens[i] {
-			.Node(node) => raw.Push(node)
+			.Node(node, depth) => {
+				raw.Push(node)
+				if depth > maxDepth {
+					maxDepth = depth
+				}
+			}
 			.Delim(ch, cnt, _, _, _) => {
 				if cnt > 0 {
 					raw.Push(Inline.Text(RepeatByteStr(ch, cnt)))
+					if maxDepth < 1 {
+						maxDepth = 1
+					}
+				}
+			}
+			.Bracket(isImage, _, _) => {
+				raw.Push(Inline.Text(if isImage { "![" } else { "[" }))
+				if maxDepth < 1 {
+					maxDepth = 1
 				}
 			}
 			.Dead => {}
 		}
 		i += 1
 	}
-	MergeAdjacentText(raw)
+	ResolvedInlines{ nodes: MergeAdjacentText(raw); depth: maxDepth }
 }
 
-fun ResolveDelimiters(initialTokens: List[InlineToken]) -> List[Inline] {
+fun ResolveDelimiters(initialTokens: List[InlineToken]) -> ResolvedInlines {
 	let tokens = initialTokens
 	var closerIdx: I64 = 0
 
@@ -1616,7 +1602,10 @@ fun ResolveDelimiters(initialTokens: List[InlineToken]) -> List[Inline] {
 			1
 		}
 
-		let innerNodes = TokensToInlines(tokens, foundOpener + 1, closerIdx)
+		let innerRes = TokensToInlines(tokens, foundOpener + 1, closerIdx)
+		let nodeDepth = innerRes.depth + 1
+		if nodeDepth > MAX_INLINE_DEPTH { break }
+		let innerNodes = innerRes.nodes
 		let wrapped = if cCh == b'~' {
 			Inline.Strikethrough(innerNodes)
 		} else if useCnt == 2 {
@@ -1632,7 +1621,7 @@ fun ResolveDelimiters(initialTokens: List[InlineToken]) -> List[Inline] {
 			tokens[writePos] = InlineToken.Delim(cCh, remOpener, oOrig, oOpen, oClose)
 			writePos += 1
 		}
-		tokens[writePos] = InlineToken.Node(wrapped)
+		tokens[writePos] = InlineToken.Node(wrapped, nodeDepth)
 		writePos += 1
 		let remCloser = cCnt - useCnt
 		var newCloserPos = -1
@@ -1659,6 +1648,7 @@ fun ResolveDelimiters(initialTokens: List[InlineToken]) -> List[Inline] {
 
 fun ParseInlines(src: String, defs: Map[String, LinkDef]) -> List[Inline] {
 	let tokens: List[InlineToken] = []
+	let brackets: List[I64] = []
 	var textBuf = StringBuilder.New()
 	var i: I64 = 0
 	let n = src.Len()
@@ -1673,10 +1663,10 @@ fun ParseInlines(src: String, defs: Map[String, LinkDef]) -> List[Inline] {
 				if nextB == b'\n' {
 					let pending = textBuf.Build()
 					if pending.Len() > 0 {
-						tokens.Push(InlineToken.Node(Inline.Text(pending)))
+						tokens.Push(InlineToken.Node(Inline.Text(pending), 1))
 					}
 					textBuf = StringBuilder.New()
-					tokens.Push(InlineToken.Node(Inline.HardBreak))
+					tokens.Push(InlineToken.Node(Inline.HardBreak, 1))
 					i += 2
 					for i < n && IsSpaceOrTab(src.ByteAt(i)) {
 						i += 1
@@ -1706,12 +1696,12 @@ fun ParseInlines(src: String, defs: Map[String, LinkDef]) -> List[Inline] {
 			}
 			let trimmed = pending.Slice(0, end)
 			if trimmed.Len() > 0 {
-				tokens.Push(InlineToken.Node(Inline.Text(trimmed)))
+				tokens.Push(InlineToken.Node(Inline.Text(trimmed), 1))
 			}
 			if trailingSpaces >= 2 {
-				tokens.Push(InlineToken.Node(Inline.HardBreak))
+				tokens.Push(InlineToken.Node(Inline.HardBreak, 1))
 			} else {
-				tokens.Push(InlineToken.Node(Inline.SoftBreak))
+				tokens.Push(InlineToken.Node(Inline.SoftBreak, 1))
 			}
 			i += 1
 			for i < n && IsSpaceOrTab(src.ByteAt(i)) {
@@ -1732,11 +1722,11 @@ fun ParseInlines(src: String, defs: Map[String, LinkDef]) -> List[Inline] {
 			if closePos >= 0 {
 				let pending = textBuf.Build()
 				if pending.Len() > 0 {
-					tokens.Push(InlineToken.Node(Inline.Text(pending)))
+					tokens.Push(InlineToken.Node(Inline.Text(pending), 1))
 					textBuf = StringBuilder.New()
 				}
 				let code = NormalizeCodeSpan(src.Slice(i, closePos))
-				tokens.Push(InlineToken.Node(Inline.CodeSpan(code)))
+				tokens.Push(InlineToken.Node(Inline.CodeSpan(code), 1))
 				i = closePos + tickLen
 			} else {
 				textBuf.Append(src.Slice(tickStart, i))
@@ -1749,10 +1739,10 @@ fun ParseInlines(src: String, defs: Map[String, LinkDef]) -> List[Inline] {
 			if let .Some(autoRes) = TryParseAutolink(src, i) {
 				let pending = textBuf.Build()
 				if pending.Len() > 0 {
-					tokens.Push(InlineToken.Node(Inline.Text(pending)))
+					tokens.Push(InlineToken.Node(Inline.Text(pending), 1))
 					textBuf = StringBuilder.New()
 				}
-				tokens.Push(InlineToken.Node(autoRes.0))
+				tokens.Push(InlineToken.Node(autoRes.0, 2))
 				i = autoRes.1
 				continue
 			}
@@ -1761,130 +1751,163 @@ fun ParseInlines(src: String, defs: Map[String, LinkDef]) -> List[Inline] {
 			continue
 		}
 
-		// 5. Image (`![alt](src "title")` or reference `![alt][id]`)
+		// 5. Image opener (`![`): push onto iterative bracket stack (no recursive backtracking)
 		if b == b'!' && i + 1 < n && src.ByteAt(i + 1) == b'[' {
-			let closeBracket = FindMatchingBracket(src, i + 1)
-			if closeBracket >= 0 {
-				let rawAlt = src.Slice(i + 2, closeBracket)
-				let afterBracket = closeBracket + 1
-				var matchedImg = false
-				var imgUrl = ""
-				var imgTitle = ""
-				var nextPos = afterBracket
-
-				if afterBracket < n && src.ByteAt(afterBracket) == b'(' {
-					if let .Some(pRes) = TryParseInlineLinkParens(src, afterBracket) {
-						matchedImg = true
-						imgUrl = pRes.0
-						imgTitle = pRes.1
-						nextPos = pRes.2
-					}
-				}
-				if !matchedImg && afterBracket < n && src.ByteAt(afterBracket) == b'[' {
-					if let .Some(rRes) = TryParseRefBracket(src, afterBracket) {
-						let key = if rRes.0 == "" { NormalizeRefLabel(rawAlt) } else { NormalizeRefLabel(rRes.0) }
-						if defs.Has(key) {
-							let d = defs.GetOr(key, LinkDef{ url: ""; title: "" })
-							matchedImg = true
-							imgUrl = d.url
-							imgTitle = d.title
-							nextPos = rRes.1
-						}
-					}
-				} else if !matchedImg {
-					let key = NormalizeRefLabel(rawAlt)
-					if key != "" && defs.Has(key) {
-						let d = defs.GetOr(key, LinkDef{ url: ""; title: "" })
-						matchedImg = true
-						imgUrl = d.url
-						imgTitle = d.title
-						nextPos = afterBracket
-					}
-				}
-
-				if matchedImg {
-					let pending = textBuf.Build()
-					if pending.Len() > 0 {
-						tokens.Push(InlineToken.Node(Inline.Text(pending)))
-						textBuf = StringBuilder.New()
-					}
-					let altText = InlinePlainText(ParseInlines(rawAlt, defs))
-					tokens.Push(InlineToken.Node(Inline.Image(altText, imgUrl, imgTitle)))
-					i = nextPos
-					continue
-				}
+			let pending = textBuf.Build()
+			if pending.Len() > 0 {
+				tokens.Push(InlineToken.Node(Inline.Text(pending), 1))
+				textBuf = StringBuilder.New()
 			}
-			textBuf.Append("![")
+			let markerIdx = tokens.Len()
+			tokens.Push(InlineToken.Bracket(true, true, i + 2))
+			brackets.Push(markerIdx)
 			i += 2
 			continue
 		}
 
-		// 6. Link (`[text](url "title")` or reference `[text][id]` / `[text][]` / `[id]`)
+		// 6. Link opener (`[`): push onto iterative bracket stack
 		if b == b'[' {
-			let closeBracket = FindMatchingBracket(src, i)
-			if closeBracket >= 0 {
-				let rawLabel = src.Slice(i + 1, closeBracket)
-				let afterBracket = closeBracket + 1
-				var matchedLink = false
-				var linkUrl = ""
-				var linkTitle = ""
+			let pending = textBuf.Build()
+			if pending.Len() > 0 {
+				tokens.Push(InlineToken.Node(Inline.Text(pending), 1))
+				textBuf = StringBuilder.New()
+			}
+			let markerIdx = tokens.Len()
+			tokens.Push(InlineToken.Bracket(false, true, i + 1))
+			brackets.Push(markerIdx)
+			i += 1
+			continue
+		}
+
+		// 7. Link/image closer (`]`): resolve top opener in O(1) amortized
+		if b == b']' {
+			if brackets.Len() == 0 {
+				textBuf.AppendByte(b']')
+				i += 1
+				continue
+			}
+			let pending = textBuf.Build()
+			if pending.Len() > 0 {
+				tokens.Push(InlineToken.Node(Inline.Text(pending), 1))
+				textBuf = StringBuilder.New()
+			}
+			let openerIdx = brackets.Pop()
+			var isImage = false
+			var active = false
+			var contentStart: I64 = 0
+			match tokens[openerIdx] {
+				.Bracket(img, act, cs) => {
+					isImage = img
+					active = act
+					contentStart = cs
+				}
+				_ => {}
+			}
+
+			if active {
+				let closePos = i
+				let afterBracket = i + 1
+				var matched = false
+				var url = ""
+				var title = ""
 				var nextPos = afterBracket
 
 				if afterBracket < n && src.ByteAt(afterBracket) == b'(' {
 					if let .Some(pRes) = TryParseInlineLinkParens(src, afterBracket) {
-						matchedLink = true
-						linkUrl = pRes.0
-						linkTitle = pRes.1
+						matched = true
+						url = pRes.0
+						title = pRes.1
 						nextPos = pRes.2
 					}
 				}
 
-				var hadExplicitRefBracket = false
-				if !matchedLink && afterBracket < n && src.ByteAt(afterBracket) == b'[' {
-					if let .Some(rRes) = TryParseRefBracket(src, afterBracket) {
-						hadExplicitRefBracket = true
-						let key = if rRes.0 == "" { NormalizeRefLabel(rawLabel) } else { NormalizeRefLabel(rRes.0) }
-						if key != "" && defs.Has(key) {
-							let d = defs.GetOr(key, LinkDef{ url: ""; title: "" })
-							matchedLink = true
-							linkUrl = d.url
-							linkTitle = d.title
-							nextPos = rRes.1
+				if defs.Len() > 0 {
+					var hadExplicitRefBracket = false
+					if !matched && afterBracket < n && src.ByteAt(afterBracket) == b'[' {
+						if let .Some(rRes) = TryParseRefBracket(src, afterBracket) {
+							hadExplicitRefBracket = true
+							var key = ""
+							if rRes.0 != "" {
+								key = NormalizeRefLabel(rRes.0)
+							} else if closePos - contentStart <= 999 {
+								key = NormalizeRefLabel(src.Slice(contentStart, closePos))
+							}
+							if key != "" && defs.Has(key) {
+								let d = defs.GetOr(key, LinkDef{ url: ""; title: "" })
+								matched = true
+								url = d.url
+								title = d.title
+								nextPos = rRes.1
+							}
+						}
+					}
+					if !matched && !hadExplicitRefBracket {
+						if closePos - contentStart <= 999 {
+							let key = NormalizeRefLabel(src.Slice(contentStart, closePos))
+							if key != "" && defs.Has(key) {
+								let d = defs.GetOr(key, LinkDef{ url: ""; title: "" })
+								matched = true
+								url = d.url
+								title = d.title
+								nextPos = afterBracket
+							}
 						}
 					}
 				}
 
-				if !matchedLink && !hadExplicitRefBracket {
-					let key = NormalizeRefLabel(rawLabel)
-					if key != "" && defs.Has(key) {
-						let d = defs.GetOr(key, LinkDef{ url: ""; title: "" })
-						matchedLink = true
-						linkUrl = d.url
-						linkTitle = d.title
-						nextPos = afterBracket
+				if matched {
+					let childTokens: List[InlineToken] = []
+					var k = openerIdx + 1
+					for k < tokens.Len() {
+						childTokens.Push(tokens[k])
+						k += 1
 					}
-				}
-
-				if matchedLink {
-					let children = ParseInlines(rawLabel, defs)
-					if !ContainsLink(children) {
-						let pending = textBuf.Build()
-						if pending.Len() > 0 {
-							tokens.Push(InlineToken.Node(Inline.Text(pending)))
-							textBuf = StringBuilder.New()
+					let childRes = ResolveDelimiters(childTokens)
+					var accept = true
+					var nodeDepth: I64 = 1
+					if !isImage {
+						nodeDepth = childRes.depth + 1
+						if nodeDepth > MAX_INLINE_DEPTH || ContainsLink(childRes.nodes) {
+							accept = false
 						}
-						tokens.Push(InlineToken.Node(Inline.Link(children, linkUrl, linkTitle)))
+					}
+					if accept {
+						let wrapped: Inline = if isImage { Inline.Image(InlinePlainText(childRes.nodes), url, title) } else { Inline.Link(childRes.nodes, url, title) }
+						for tokens.Len() > openerIdx {
+							_ = tokens.Pop()
+						}
+						tokens.Push(InlineToken.Node(wrapped, nodeDepth))
+						if !isImage {
+							// CommonMark: successful link deactivates earlier link openers.
+							var bi = 0
+							for bi < brackets.Len() {
+								let idx = brackets[bi]
+								match tokens[idx] {
+									.Bracket(img, act, cs) => {
+										if !img && act {
+											tokens[idx] = InlineToken.Bracket(false, false, cs)
+										}
+									}
+									_ => {}
+								}
+								bi += 1
+							}
+						}
 						i = nextPos
 						continue
 					}
 				}
 			}
-			textBuf.AppendByte(b'[')
+
+			// Failed, inactive, or non-matching opener: emit opener literally and keep content tokens.
+			let prefix = if isImage { "![" } else { "[" }
+			tokens[openerIdx] = InlineToken.Node(Inline.Text(prefix), 1)
+			textBuf.AppendByte(b']')
 			i += 1
 			continue
 		}
 
-		// 7. Delimiter runs (`*`, `_`, `~~`)
+		// 8. Delimiter runs (`*`, `_`, `~~`)
 		if b == b'*' || b == b'_' || b == b'~' {
 			let runStart = i
 			var runLen: I64 = 0
@@ -1920,19 +1943,19 @@ fun ParseInlines(src: String, defs: Map[String, LinkDef]) -> List[Inline] {
 
 			let pending = textBuf.Build()
 			if pending.Len() > 0 {
-				tokens.Push(InlineToken.Node(Inline.Text(pending)))
+				tokens.Push(InlineToken.Node(Inline.Text(pending), 1))
 				textBuf = StringBuilder.New()
 			}
 			tokens.Push(InlineToken.Delim(b, runLen, runLen, canOpen, canClose))
 			continue
 		}
 
-		// 8. Plain text: batch contiguous non-special bytes into a single slice append
+		// 9. Plain text: batch contiguous non-special bytes into a single slice append
 		let runStart = i
 		i += 1
 		for i < n {
 			let nb = src.ByteAt(i)
-			if nb == b'\\' || nb == b'\n' || nb == b'`' || nb == b'<' || nb == b'!' || nb == b'[' || nb == b'*' || nb == b'_' || nb == b'~' {
+			if nb == b'\\' || nb == b'\n' || nb == b'`' || nb == b'<' || nb == b'!' || nb == b'[' || nb == b']' || nb == b'*' || nb == b'_' || nb == b'~' {
 				break
 			}
 			i += 1
@@ -1942,10 +1965,26 @@ fun ParseInlines(src: String, defs: Map[String, LinkDef]) -> List[Inline] {
 
 	let tail = textBuf.Build()
 	if tail.Len() > 0 {
-		tokens.Push(InlineToken.Node(Inline.Text(tail)))
+		tokens.Push(InlineToken.Node(Inline.Text(tail), 1))
 	}
 
-	ResolveDelimiters(tokens)
+	// Any unclosed bracket openers become literal text.
+	if brackets.Len() > 0 {
+		var bi = 0
+		for bi < brackets.Len() {
+			let idx = brackets[bi]
+			match tokens[idx] {
+				.Bracket(img, _, _) => {
+					tokens[idx] = InlineToken.Node(Inline.Text(if img { "![" } else { "[" }), 1)
+				}
+				_ => {}
+			}
+			bi += 1
+		}
+	}
+
+	let resolved = ResolveDelimiters(tokens)
+	resolved.nodes
 }
 
 /// Generates a base GitHub-style URL anchor slug from heading plain text.
@@ -2079,7 +2118,7 @@ pub fun Parse(md: String) -> List[Block] {
 	let norm = NormalizeInput(md)
 	let lines = SplitLines(norm)
 	let defs: Map[String, LinkDef] = [:]
-	let rawBlocks = ParseRawBlocks(lines, defs)
+	let rawBlocks = ParseRawBlocks(lines, defs, 0)
 	let slugs = SlugTracker.New()
 	FinalizeBlocks(rawBlocks, defs, slugs)
 }
