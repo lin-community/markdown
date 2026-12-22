@@ -14,7 +14,7 @@ Pure-Lin CommonMark and GFM Markdown AST parser, safe HTML renderer, and heading
 
 ```toml
 [dependencies]
-"lin-community/markdown" = "0.1.2"
+"lin-community/markdown" = "0.1.4"
 ```
 
 ```bash
