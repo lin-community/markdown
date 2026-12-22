@@ -1791,7 +1791,10 @@ fun ParseInlines(src: String, defs: Map[String, LinkDef]) -> List[Inline] {
 				tokens.Push(InlineToken.Node(Inline.Text(pending), 1))
 				textBuf = StringBuilder.New()
 			}
-			let openerIdx = brackets.Pop()
+			let openerIdx = match brackets.Pop() {
+				.Some(v) => v
+				.None => continue
+			}
 			var isImage = false
 			var active = false
 			var contentStart: I64 = 0
@@ -2666,7 +2669,7 @@ pub fun ToPlainText(blocks: List[Block]) -> String {
 					}
 				}
 				if itemParts.Len() > 0 {
-					parts.Push(String.Join(itemParts, "\n"))
+					parts.Push(String.Join(itemParts.AsSlice(), "\n"))
 				}
 			}
 			.Table(_, headers, rows) => {
@@ -2675,18 +2678,18 @@ pub fun ToPlainText(blocks: List[Block]) -> String {
 				for h in headers {
 					hCells.Push(InlinePlainText(h).Trim())
 				}
-				rowLines.Push(String.Join(hCells, "\t"))
+				rowLines.Push(String.Join(hCells.AsSlice(), "\t"))
 				for r in rows {
 					let rCells: List[String] = []
 					for c in r {
 						rCells.Push(InlinePlainText(c).Trim())
 					}
-					rowLines.Push(String.Join(rCells, "\t"))
+					rowLines.Push(String.Join(rCells.AsSlice(), "\t"))
 				}
-				parts.Push(String.Join(rowLines, "\n"))
+				parts.Push(String.Join(rowLines.AsSlice(), "\n"))
 			}
 			.ThematicBreak => {}
 		}
 	}
-	String.Join(parts, "\n\n")
+	String.Join(parts.AsSlice(), "\n\n")
 }
