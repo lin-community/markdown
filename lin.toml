@@ -1,7 +1,7 @@
 [package]
 name = "markdown"
 version = "0.1.2"
-lin = ">=0.19.1"
+lin = ">=0.20.0"
 entry = "src"
 description = "Pure-Lin CommonMark and GFM Markdown AST parser, safe HTML renderer, and heading/TOC extractor."
 description_zh = "纯 Lin 实现的 CommonMark 与 GFM Markdown AST 解析器、防 XSS HTML 渲染器与目录提取库。"

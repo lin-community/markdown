@@ -86,14 +86,17 @@ enum RawBlock {
 	ThematicBreak
 }
 
+@NoGC
 fun IsAsciiPunct(b: U8) -> Bool {
 	b >= b'!' && b <= b'/' || b >= b':' && b <= b'@' || b >= b'[' && b <= b'`' || b >= b'{' && b <= b'~'
 }
 
+@NoGC
 fun IsSpaceOrTab(b: U8) -> Bool {
 	b == b' ' || b == b'\t'
 }
 
+@NoGC
 fun IsBlankLine(s: String) -> Bool {
 	var i = 0
 	for i < s.Len() {
@@ -113,7 +116,7 @@ fun TrimSpacesTabs(s: String) -> String {
 	for end > start && IsSpaceOrTab(s.ByteAt(end - 1)) {
 		end -= 1
 	}
-	s.Slice(start, end)
+	s[start..end]
 }
 
 fun TrimRightSpacesTabs(s: String) -> String {
@@ -121,7 +124,7 @@ fun TrimRightSpacesTabs(s: String) -> String {
 	for end > 0 && IsSpaceOrTab(s.ByteAt(end - 1)) {
 		end -= 1
 	}
-	s.Slice(0, end)
+	s[0..end]
 }
 
 fun TrimLeftSpacesTabs(s: String) -> String {
@@ -129,19 +132,30 @@ fun TrimLeftSpacesTabs(s: String) -> String {
 	for start < s.Len() && IsSpaceOrTab(s.ByteAt(start)) {
 		start += 1
 	}
-	s.Slice(start, s.Len())
+	s[start..s.Len()]
 }
 
 fun NormalizeInput(md: String) -> String {
-	let sb = StringBuilder.New()
 	let n = md.Len()
+	var clean = true
+	var scan: I64 = 0
+	for scan < n {
+		let b = md.ByteAt(scan)
+		if b == 0 as U8 || b == b'\r' {
+			clean = false
+			break
+		}
+		scan += 1
+	}
+	if clean { return md }
+	let sb = StringBuilder.WithCapacity(n)
 	var i = 0
 	var chunkStart = 0
 	for i < n {
 		let b = md.ByteAt(i)
 		if b == 0 as U8 || b == b'\r' {
 			if i > chunkStart {
-				sb.Append(md.Slice(chunkStart, i))
+				sb.Append(md[chunkStart..i])
 			}
 			if b == 0 as U8 {
 				// CommonMark §2.3: replace U+0000 with U+FFFD
@@ -163,7 +177,7 @@ fun NormalizeInput(md: String) -> String {
 		i += 1
 	}
 	if chunkStart < n {
-		sb.Append(md.Slice(chunkStart, n))
+		sb.Append(md[chunkStart..n])
 	}
 	sb.Build()
 }
@@ -176,18 +190,19 @@ fun SplitLines(s: String) -> List[String] {
 	let n = s.Len()
 	for i < n {
 		if s.ByteAt(i) == b'\n' {
-			out.Push(s.Slice(start, i))
+			out.Push(s[start..i])
 			start = i + 1
 		}
 		i += 1
 	}
 	if start < n {
-		out.Push(s.Slice(start, n))
+		out.Push(s[start..n])
 	}
 	out
 }
 
 /// Returns `(indentColumns, byteIndexAfterWhitespace)` expanding tabs to 4-column stops.
+@NoGC
 fun CountIndent(line: String) -> struct(I64, I64) {
 	var cols: I64 = 0
 	var i: I64 = 0
@@ -221,18 +236,28 @@ fun StripColumns(line: String, maxCols: I64) -> String {
 			i += 1
 			if nextCols > maxCols {
 				let remSpaces = nextCols - maxCols
-				return " ".Repeat(remSpaces) + line.Slice(i, line.Len())
+				return " ".Repeat(remSpaces) + line[i..line.Len()]
 			}
 			cols = nextCols
 		} else {
 			break
 		}
 	}
-	line.Slice(i, line.Len())
+	line[i..line.Len()]
 }
 
 fun UnescapeBackslash(s: String) -> String {
-	let sb = StringBuilder.New()
+	var needsUnescape = false
+	var scan: I64 = 0
+	for scan < s.Len() {
+		if s.ByteAt(scan) == b'\\' && scan + 1 < s.Len() && IsAsciiPunct(s.ByteAt(scan + 1)) {
+			needsUnescape = true
+			break
+		}
+		scan += 1
+	}
+	if !needsUnescape { return s }
+	let sb = StringBuilder.WithCapacity(s.Len())
 	var i = 0
 	for i < s.Len() {
 		let b = s.ByteAt(i)
@@ -266,7 +291,7 @@ fun NormalizeRefLabel(raw: String) -> String {
 	}
 	let built = sb.Build()
 	if built.EndsWith(" ") {
-		built.Slice(0, built.Len() - 1)
+		built[0..built.Len() - 1]
 	} else {
 		built
 	}
@@ -288,7 +313,7 @@ fun TryParseAtxHeading(line: String) -> ?struct(I64, String) {
 	}
 	if level < 1 || level > 6 { return .None }
 	if i < line.Len() && !IsSpaceOrTab(line.ByteAt(i)) { return .None }
-	var content = TrimSpacesTabs(line.Slice(i, line.Len()))
+	var content = TrimSpacesTabs(line[i..line.Len()])
 	// Strip optional closing `#` sequence if preceded by space/tab or starting at index 0
 	var end = content.Len()
 	for end > 0 && content.ByteAt(end - 1) == b'#' {
@@ -298,7 +323,7 @@ fun TryParseAtxHeading(line: String) -> ?struct(I64, String) {
 		if end == 0 {
 			content = ""
 		} else if IsSpaceOrTab(content.ByteAt(end - 1)) {
-			content = TrimRightSpacesTabs(content.Slice(0, end))
+			content = TrimRightSpacesTabs(content[0..end])
 		}
 	}
 	.Some(.(level, content))
@@ -329,6 +354,7 @@ fun TryParseSetextUnderline(line: String) -> ?I64 {
 }
 
 /// Checks if `line` is a CommonMark thematic break (`---`, `***`, `___`).
+@NoGC
 fun IsThematicBreak(line: String) -> Bool {
 	let ind = CountIndent(line)
 	if ind.0 >= 4 || ind.1 >= line.Len() { return false }
@@ -367,7 +393,7 @@ fun TryParseFenceOpen(line: String) -> ?FenceOpen {
 		i += 1
 	}
 	if count < 3 { return .None }
-	let rawInfo = line.Slice(i, line.Len())
+	let rawInfo = line[i..line.Len()]
 	if ch == b'`' {
 		// Backtick fence info string cannot contain backticks
 		var k = 0
@@ -411,16 +437,16 @@ fun TryStripBlockQuote(line: String) -> ?String {
 	let afterGtIdx = ind.1 + 1
 	if afterGtIdx >= line.Len() { return .Some("") }
 	let nextB = line.ByteAt(afterGtIdx)
-	if nextB == b' ' { return .Some(line.Slice(afterGtIdx + 1, line.Len())) }
+	if nextB == b' ' { return .Some(line[afterGtIdx + 1..line.Len()]) }
 	if nextB == b'\t' {
 		// '>' is at column `ind.0`, so after '>' column is `ind.0 + 1`.
 		// Tab expands to next multiple of 4, and optional 1 space consumes 1 column.
 		let colAfterGt = ind.0 + 1
 		let tabWidth = 4 - colAfterGt % 4
 		let remSpaces = tabWidth - 1
-		return .Some(" ".Repeat(remSpaces) + line.Slice(afterGtIdx + 1, line.Len()))
+		return .Some(" ".Repeat(remSpaces) + line[afterGtIdx + 1..line.Len()])
 	}
-	.Some(line.Slice(afterGtIdx, line.Len()))
+	.Some(line[afterGtIdx..line.Len()])
 }
 
 struct ListMarker {
@@ -482,7 +508,7 @@ fun TryParseListMarker(line: String) -> ?ListMarker {
 	if !IsSpaceOrTab(line.ByteAt(i)) { return .None }
 
 	// Measure whitespace columns after marker starting from column `baseCols`
-	let tail = line.Slice(i, line.Len())
+	let tail = line[i..line.Len()]
 	if IsBlankLine(tail) {
 		return .Some(ListMarker{
 			ordered: ordered
@@ -527,11 +553,12 @@ fun TryParseListMarker(line: String) -> ?ListMarker {
 		delim: delim
 		startNum: startNum
 		contentIndent: cols
-		firstLine: line.Slice(k, line.Len())
+		firstLine: line[k..line.Len()]
 		isEmptyFirstLine: false
 	})
 }
 
+@NoGC
 fun CountTrailingBackslashes(s: String, beforeIdx: I64) -> I64 {
 	var cnt: I64 = 0
 	var i = beforeIdx - 1
@@ -542,6 +569,7 @@ fun CountTrailingBackslashes(s: String, beforeIdx: I64) -> I64 {
 	cnt
 }
 
+@NoGC
 fun HasUnescapedPipe(line: String) -> Bool {
 	var i = 0
 	for i < line.Len() {
@@ -557,10 +585,10 @@ fun HasUnescapedPipe(line: String) -> Bool {
 fun SplitTableCells(line: String) -> List[String] {
 	var s = TrimSpacesTabs(line)
 	if s.StartsWith("|") {
-		s = s.Slice(1, s.Len())
+		s = s[1..s.Len()]
 	}
 	if s.EndsWith("|") && CountTrailingBackslashes(s, s.Len() - 1) % 2 == 0 {
-		s = s.Slice(0, s.Len() - 1)
+		s = s[0..s.Len() - 1]
 	}
 	let cells: List[String] = []
 	var sb = StringBuilder.New()
@@ -694,7 +722,7 @@ fun ParseDestination(src: String, pos: I64) -> ?struct(String, I64) {
 			}
 			if b == b'<' { return .None }
 			if b == b'>' {
-				let dest = UnescapeBackslash(src.Slice(pos + 1, i))
+				let dest = UnescapeBackslash(src[pos + 1..i])
 				return .Some(.(dest, i + 1))
 			}
 			i += 1
@@ -724,7 +752,7 @@ fun ParseDestination(src: String, pos: I64) -> ?struct(String, I64) {
 		}
 	}
 	if parenDepth != 0 || i == pos { return .None }
-	let dest = UnescapeBackslash(src.Slice(pos, i))
+	let dest = UnescapeBackslash(src[pos..i])
 	.Some(.(dest, i))
 }
 
@@ -742,7 +770,7 @@ fun ParseOptionalTitle(src: String, pos: I64) -> ?struct(String, I64) {
 		}
 		if openCh == b'(' && b == b'(' { return .None }
 		if b == closeCh {
-			let title = UnescapeBackslash(src.Slice(pos + 1, i))
+			let title = UnescapeBackslash(src[pos + 1..i])
 			return .Some(.(title, i + 1))
 		}
 		i += 1
@@ -759,6 +787,7 @@ fun FindLineIndexForEndOffset(lineEnds: List[I64], offset: I64) -> I64 {
 	-1
 }
 
+@NoGC
 fun SkipWsSingleNewline(src: String, pos: I64) -> struct(I64, Bool) {
 	var i = pos
 	var moved = false
@@ -821,7 +850,7 @@ fun TryParseLinkDef(lines: List[String], idx: I64) -> ?struct(String, LinkDef, I
 	if labelClose < 0 || labelClose + 1 >= win.Len() || win.ByteAt(labelClose + 1) != b':' {
 		return .None
 	}
-	let normLabel = NormalizeRefLabel(win.Slice(labelStart, labelClose))
+	let normLabel = NormalizeRefLabel(win[labelStart..labelClose])
 	if normLabel == "" { return .None }
 
 	let afterColon = SkipWsSingleNewline(win, labelClose + 2)
@@ -1121,7 +1150,7 @@ fun ParseRawBlocks(lines: List[String], defs: Map[String, LinkDef], depth: I64) 
 							} else if IsSpaceOrTab(fl.ByteAt(3)) {
 								let mark = fl.ByteAt(1)
 								checked = .Some(mark == b'x' || mark == b'X')
-								itemLines[0] = fl.Slice(4, fl.Len())
+								itemLines[0] = fl[4..fl.Len()]
 							}
 						}
 					}
@@ -1164,16 +1193,20 @@ fun ParseRawBlocks(lines: List[String], defs: Map[String, LinkDef], depth: I64) 
 			i += 1
 		}
 
-		let sb = StringBuilder.New()
-		var pi: I64 = 0
-		for pi < paraLines.Len() {
-			if pi > 0 {
-				sb.AppendByte(b'\n')
+		let rawContent = if paraLines.Len() == 1 {
+			TrimRightSpacesTabs(paraLines[0])
+		} else {
+			let sb = StringBuilder.New()
+			var pi: I64 = 0
+			for pi < paraLines.Len() {
+				if pi > 0 {
+					sb.AppendByte(b'\n')
+				}
+				sb.Append(paraLines[pi])
+				pi += 1
 			}
-			sb.Append(paraLines[pi])
-			pi += 1
+			TrimRightSpacesTabs(sb.Build())
 		}
-		let rawContent = TrimRightSpacesTabs(sb.Build())
 		if setextLevel > 0 {
 			out.Push(RawBlock.Heading(setextLevel, rawContent))
 		} else {
@@ -1208,6 +1241,7 @@ struct CharClass {
 	isPunct: Bool
 }
 
+@NoGC
 fun DecodeUtf8Forward(s: String, pos: I64) -> struct(I64, I64) {
 	let b0 = s.ByteAt(pos)
 	if b0 < 0x80 as U8 { return .(b0 as I64, 1) }
@@ -1227,6 +1261,7 @@ fun DecodeUtf8Forward(s: String, pos: I64) -> struct(I64, I64) {
 	.(0xFFFD, 1)
 }
 
+@NoGC
 fun DecodeUtf8Backward(s: String, endPos: I64) -> I64 {
 	var start = endPos - 1
 	var steps = 0
@@ -1237,6 +1272,7 @@ fun DecodeUtf8Backward(s: String, endPos: I64) -> I64 {
 	DecodeUtf8Forward(s, start).0
 }
 
+@NoGC
 fun ClassifyCodepoint(cp: I64) -> CharClass {
 	if cp < 128 {
 		let b = cp as U8
@@ -1250,18 +1286,44 @@ fun ClassifyCodepoint(cp: I64) -> CharClass {
 	CharClass{ isSpace: false; isPunct: uniPunct }
 }
 
+@NoGC
 fun ClassifyBefore(s: String, pos: I64) -> CharClass {
 	if pos <= 0 { return CharClass{ isSpace: true; isPunct: false } }
 	ClassifyCodepoint(DecodeUtf8Backward(s, pos))
 }
 
+@NoGC
 fun ClassifyAfter(s: String, endPos: I64) -> CharClass {
 	if endPos >= s.Len() { return CharClass{ isSpace: true; isPunct: false } }
 	ClassifyCodepoint(DecodeUtf8Forward(s, endPos).0)
 }
 
 fun NormalizeCodeSpan(raw: String) -> String {
-	let sb = StringBuilder.New()
+	var hasNewline = false
+	var scan: I64 = 0
+	for scan < raw.Len() {
+		if raw.ByteAt(scan) == b'\n' {
+			hasNewline = true
+			break
+		}
+		scan += 1
+	}
+	if !hasNewline {
+		let rn = raw.Len()
+		if rn < 2 || raw.ByteAt(0) != b' ' || raw.ByteAt(rn - 1) != b' ' { return raw }
+		var allSpaces = true
+		var k: I64 = 0
+		for k < rn {
+			if raw.ByteAt(k) != b' ' {
+				allSpaces = false
+				break
+			}
+			k += 1
+		}
+		if allSpaces { return raw }
+		return raw[1..rn - 1]
+	}
+	let sb = StringBuilder.WithCapacity(raw.Len())
 	var allSpaces = true
 	var i = 0
 	for i < raw.Len() {
@@ -1278,12 +1340,13 @@ fun NormalizeCodeSpan(raw: String) -> String {
 	}
 	let s = sb.Build()
 	if !allSpaces && s.Len() >= 2 && s.ByteAt(0) == b' ' && s.ByteAt(s.Len() - 1) == b' ' {
-		s.Slice(1, s.Len() - 1)
+		s[1..s.Len() - 1]
 	} else {
 		s
 	}
 }
 
+@NoGC
 fun FindClosingBackticks(src: String, startPos: I64, tickLen: I64) -> I64 {
 	var i = startPos
 	let n = src.Len()
@@ -1317,7 +1380,7 @@ fun TryParseAutolink(src: String, pos: I64) -> ?struct(Inline, I64) {
 		i += 1
 	}
 	if closeIdx <= pos + 1 { return .None }
-	let inner = src.Slice(pos + 1, closeIdx)
+	let inner = src[pos + 1..closeIdx]
 
 	// 1. Absolute URI autolink: scheme (`[A-Za-z][A-Za-z0-9+.-]{1,31}`) + `:` + rest
 	var colonIdx = -1
@@ -1433,7 +1496,7 @@ fun TryParseRefBracket(src: String, bracketPos: I64) -> ?struct(String, I64) {
 			continue
 		}
 		if b == b'[' { return .None }
-		if b == b']' { return .Some(.(src.Slice(start, i), i + 1)) }
+		if b == b']' { return .Some(.(src[start..i], i + 1)) }
 		i += 1
 	}
 	.None
@@ -1454,28 +1517,49 @@ fun ContainsLink(inlines: List[Inline]) -> Bool {
 
 fun MergeAdjacentText(inlines: List[Inline]) -> List[Inline] {
 	let res: List[Inline] = []
-	var buf = StringBuilder.New()
-	var pending = false
-	for node in inlines {
-		match node {
+	let n = inlines.Len()
+	var i: I64 = 0
+	for i < n {
+		match inlines[i] {
 			.Text(s) => {
-				if s.Len() > 0 {
-					buf.Append(s)
-					pending = true
+				var j = i
+				var total: I64 = 0
+				var count: I64 = 0
+				var only = ""
+				for j < n {
+					match inlines[j] {
+						.Text(t) => {
+							if t.Len() > 0 {
+								total += t.Len()
+								count += 1
+								only = t
+							}
+							j += 1
+						}
+						_ => break
+					}
 				}
+				if count == 1 {
+					res.Push(Inline.Text(only))
+				} else if count > 1 {
+					let sb = StringBuilder.WithCapacity(total)
+					var k = i
+					for k < j {
+						match inlines[k] {
+							.Text(t) => if t.Len() > 0 { sb.Append(t) }
+							_ => {}
+						}
+						k += 1
+					}
+					res.Push(Inline.Text(sb.Build()))
+				}
+				i = j
 			}
 			_ => {
-				if pending {
-					res.Push(Inline.Text(buf.Build()))
-					buf = StringBuilder.New()
-					pending = false
-				}
-				res.Push(node)
+				res.Push(inlines[i])
+				i += 1
 			}
 		}
-	}
-	if pending {
-		res.Push(Inline.Text(buf.Build()))
 	}
 	res
 }
@@ -1694,7 +1778,7 @@ fun ParseInlines(src: String, defs: Map[String, LinkDef]) -> List[Inline] {
 				trailingSpaces += 1
 				end -= 1
 			}
-			let trimmed = pending.Slice(0, end)
+			let trimmed = pending[0..end]
 			if trimmed.Len() > 0 {
 				tokens.Push(InlineToken.Node(Inline.Text(trimmed), 1))
 			}
@@ -1725,11 +1809,11 @@ fun ParseInlines(src: String, defs: Map[String, LinkDef]) -> List[Inline] {
 					tokens.Push(InlineToken.Node(Inline.Text(pending), 1))
 					textBuf = StringBuilder.New()
 				}
-				let code = NormalizeCodeSpan(src.Slice(i, closePos))
+				let code = NormalizeCodeSpan(src[i..closePos])
 				tokens.Push(InlineToken.Node(Inline.CodeSpan(code), 1))
 				i = closePos + tickLen
 			} else {
-				textBuf.Append(src.Slice(tickStart, i))
+				textBuf.Append(src[tickStart..i])
 			}
 			continue
 		}
@@ -1791,7 +1875,14 @@ fun ParseInlines(src: String, defs: Map[String, LinkDef]) -> List[Inline] {
 				tokens.Push(InlineToken.Node(Inline.Text(pending), 1))
 				textBuf = StringBuilder.New()
 			}
-			let openerIdx = brackets.Pop()
+			var openerIdx: I64 = 0
+			if let .Some(poppedIdx) = brackets.Pop() {
+				openerIdx = poppedIdx
+			} else {
+				textBuf.AppendByte(b']')
+				i += 1
+				continue
+			}
 			var isImage = false
 			var active = false
 			var contentStart: I64 = 0
@@ -1830,7 +1921,7 @@ fun ParseInlines(src: String, defs: Map[String, LinkDef]) -> List[Inline] {
 							if rRes.0 != "" {
 								key = NormalizeRefLabel(rRes.0)
 							} else if closePos - contentStart <= 999 {
-								key = NormalizeRefLabel(src.Slice(contentStart, closePos))
+								key = NormalizeRefLabel(src[contentStart..closePos])
 							}
 							if key != "" && defs.Has(key) {
 								let d = defs.GetOr(key, LinkDef{ url: ""; title: "" })
@@ -1843,7 +1934,7 @@ fun ParseInlines(src: String, defs: Map[String, LinkDef]) -> List[Inline] {
 					}
 					if !matched && !hadExplicitRefBracket {
 						if closePos - contentStart <= 999 {
-							let key = NormalizeRefLabel(src.Slice(contentStart, closePos))
+							let key = NormalizeRefLabel(src[contentStart..closePos])
 							if key != "" && defs.Has(key) {
 								let d = defs.GetOr(key, LinkDef{ url: ""; title: "" })
 								matched = true
@@ -1916,7 +2007,7 @@ fun ParseInlines(src: String, defs: Map[String, LinkDef]) -> List[Inline] {
 				i += 1
 			}
 			if b == b'~' && runLen != 2 {
-				textBuf.Append(src.Slice(runStart, i))
+				textBuf.Append(src[runStart..i])
 				continue
 			}
 
@@ -1937,7 +2028,7 @@ fun ParseInlines(src: String, defs: Map[String, LinkDef]) -> List[Inline] {
 			}
 
 			if !canOpen && !canClose {
-				textBuf.Append(src.Slice(runStart, i))
+				textBuf.Append(src[runStart..i])
 				continue
 			}
 
@@ -1960,7 +2051,7 @@ fun ParseInlines(src: String, defs: Map[String, LinkDef]) -> List[Inline] {
 			}
 			i += 1
 		}
-		textBuf.Append(src.Slice(runStart, i))
+		textBuf.Append(src[runStart..i])
 	}
 
 	let tail = textBuf.Build()
@@ -2015,7 +2106,7 @@ pub fun Slugify(text: String) -> String {
 					prevHyphen = true
 				}
 			} else if !cls.isPunct {
-				sb.Append(t.Slice(i, i + dec.1))
+				sb.Append(t[i..i + dec.1])
 				prevHyphen = false
 			}
 			i += dec.1
@@ -2024,7 +2115,7 @@ pub fun Slugify(text: String) -> String {
 
 	var res = sb.Build()
 	if res.EndsWith("-") {
-		res = res.Slice(0, res.Len() - 1)
+		res = res[0..res.Len() - 1]
 	}
 	if res == "" {
 		"section"
@@ -2129,15 +2220,26 @@ pub fun Parse(md: String) -> List[Block] {
 
 /// Escapes `<`, `>`, `&`, and `"` for safe inclusion in HTML text and double-quoted attributes.
 pub fun EscapeHtml(s: String) -> String {
-	let sb = StringBuilder.New()
 	let n = s.Len()
+	var needsEscape = false
+	var scan: I64 = 0
+	for scan < n {
+		let b = s.ByteAt(scan)
+		if b == b'&' || b == b'<' || b == b'>' || b == b'"' {
+			needsEscape = true
+			break
+		}
+		scan += 1
+	}
+	if !needsEscape { return s }
+	let sb = StringBuilder.WithCapacity(n)
 	var i: I64 = 0
 	var chunkStart = 0
 	for i < n {
 		let b = s.ByteAt(i)
 		if b == b'&' || b == b'<' || b == b'>' || b == b'"' {
 			if i > chunkStart {
-				sb.Append(s.Slice(chunkStart, i))
+				sb.Append(s[chunkStart..i])
 			}
 			if b == b'&' {
 				sb.Append("&amp;")
@@ -2155,11 +2257,12 @@ pub fun EscapeHtml(s: String) -> String {
 		i += 1
 	}
 	if chunkStart < n {
-		sb.Append(s.Slice(chunkStart, n))
+		sb.Append(s[chunkStart..n])
 	}
 	sb.Build()
 }
 
+@NoGC
 fun HexDigitVal(b: U8) -> I64 {
 	if b >= b'0' && b <= b'9' { return (b - b'0') as I64 }
 	if b >= b'a' && b <= b'f' { return 10 + (b - b'a') as I64 }
@@ -2169,9 +2272,20 @@ fun HexDigitVal(b: U8) -> I64 {
 
 fun NormalizeUrlForSchemeCheck(raw: String) -> String {
 	// Decode `%XX` and numeric HTML entities `&#...;` while stripping whitespace & control bytes
-	let sb = StringBuilder.New()
-	var i: I64 = 0
 	let n = raw.Len()
+	var clean = true
+	var scan: I64 = 0
+	for scan < n {
+		let b = raw.ByteAt(scan)
+		if b <= 0x20 as U8 || b == 0x7F as U8 || b == b'%' || b == b'&' || b >= b'A' && b <= b'Z' {
+			clean = false
+			break
+		}
+		scan += 1
+	}
+	if clean { return raw }
+	let sb = StringBuilder.WithCapacity(n)
+	var i: I64 = 0
 	for i < n {
 		let b = raw.ByteAt(i)
 		if b <= 0x20 as U8 || b == 0x7F as U8 {
@@ -2249,12 +2363,12 @@ pub fun IsSafeUrl(url: String) -> Bool {
 	}
 	if colonIdx < 0 { return true }
 
-	let scheme = norm.Slice(0, colonIdx)
+	let scheme = norm[0..colonIdx]
 	if scheme == "http" || scheme == "https" || scheme == "mailto" || scheme == "tel" || scheme == "ftp" || scheme == "irc" || scheme == "ircs" {
 		return true
 	}
 	if scheme == "data" {
-		let rest = norm.Slice(colonIdx + 1, norm.Len())
+		let rest = norm[colonIdx + 1..norm.Len()]
 		// Allow only non-scriptable raster image data URIs (never text/html or image/svg+xml)
 		if rest.StartsWith("image/png;") || rest.StartsWith("image/jpeg;") || rest.StartsWith("image/jpg;") || rest.StartsWith("image/gif;") || rest.StartsWith("image/webp;") || rest.StartsWith("image/bmp;") || rest.StartsWith("image/avif;") {
 			return true
@@ -2272,7 +2386,7 @@ fun FirstWord(s: String) -> String {
 		if b <= 0x20 as U8 { break }
 		i += 1
 	}
-	t.Slice(0, i)
+	t[0..i]
 }
 
 fun AlignAttr(align: TableAlign) -> String {
@@ -2666,7 +2780,7 @@ pub fun ToPlainText(blocks: List[Block]) -> String {
 					}
 				}
 				if itemParts.Len() > 0 {
-					parts.Push(String.Join(itemParts, "\n"))
+					parts.Push(String.Join(itemParts.AsSlice(), "\n"))
 				}
 			}
 			.Table(_, headers, rows) => {
@@ -2675,18 +2789,18 @@ pub fun ToPlainText(blocks: List[Block]) -> String {
 				for h in headers {
 					hCells.Push(InlinePlainText(h).Trim())
 				}
-				rowLines.Push(String.Join(hCells, "\t"))
+				rowLines.Push(String.Join(hCells.AsSlice(), "\t"))
 				for r in rows {
 					let rCells: List[String] = []
 					for c in r {
 						rCells.Push(InlinePlainText(c).Trim())
 					}
-					rowLines.Push(String.Join(rCells, "\t"))
+					rowLines.Push(String.Join(rCells.AsSlice(), "\t"))
 				}
-				parts.Push(String.Join(rowLines, "\n"))
+				parts.Push(String.Join(rowLines.AsSlice(), "\n"))
 			}
 			.ThematicBreak => {}
 		}
 	}
-	String.Join(parts, "\n\n")
+	String.Join(parts.AsSlice(), "\n\n")
 }
