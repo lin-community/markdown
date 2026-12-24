@@ -1,0 +1,284 @@
+import std.strings
+
+/// Parses `(url "title")` immediately starting at `(` at `parenPos`.
+fun TryParseInlineLinkParens(src: String, parenPos: I64) -> ?struct(String, String, I64) {
+	if parenPos >= src.Len() || src.ByteAt(parenPos) != b'(' { return .None }
+	var i = SkipWsSingleNewline(src, parenPos + 1).0
+	if i < src.Len() && src.ByteAt(i) == b')' { return .Some(.("", "", i + 1)) }
+
+	var dest = ""
+	if i < src.Len() && src.ByteAt(i) == b'<' && i + 1 < src.Len() && src.ByteAt(i + 1) == b'>' {
+		dest = ""
+		i += 2
+	} else {
+		match ParseDestination(src, i) {
+			.None => return .None
+			.Some(d) => {
+				dest = d.0
+				i = d.1
+			}
+		}
+	}
+
+	let ws = SkipWsSingleNewline(src, i)
+	let afterWs = ws.0
+	if afterWs < src.Len() && src.ByteAt(afterWs) == b')' {
+		return .Some(.(dest, "", afterWs + 1))
+	}
+	if !ws.1 { return .None }
+	let titleRes = match ParseOptionalTitle(src, afterWs) {
+		.None => return .None
+		.Some(t) => t
+	}
+	let afterTitle = SkipWsSingleNewline(src, titleRes.1).0
+	if afterTitle < src.Len() && src.ByteAt(afterTitle) == b')' {
+		return .Some(.(dest, titleRes.0, afterTitle + 1))
+	}
+	.None
+}
+
+/// Parses a reference label `[label]` or `[]` at `bracketPos`, returning `?(rawLabel, endPos)`.
+fun TryParseRefBracket(src: String, bracketPos: I64) -> ?struct(String, I64) {
+	if bracketPos >= src.Len() || src.ByteAt(bracketPos) != b'[' { return .None }
+	var i = bracketPos + 1
+	let start = i
+	for i < src.Len() && i - start <= 999 {
+		let b = src.ByteAt(i)
+		if b == b'\\' && i + 1 < src.Len() {
+			i += 2
+			continue
+		}
+		if b == b'[' { return .None }
+		if b == b']' { return .Some(.(src[start..i], i + 1)) }
+		i += 1
+	}
+	.None
+}
+
+fun ContainsLink(inlines: List[Inline]) -> Bool {
+	for item in inlines {
+		match item {
+			.Link(_, _, _) => return true
+			.Emphasis(ch) => if ContainsLink(ch) { return true }
+			.Strong(ch) => if ContainsLink(ch) { return true }
+			.Strikethrough(ch) => if ContainsLink(ch) { return true }
+			_ => {}
+		}
+	}
+	false
+}
+
+fun MergeAdjacentText(inlines: List[Inline]) -> List[Inline] {
+	let res: List[Inline] = []
+	let n = inlines.Len()
+	var i: I64 = 0
+	for i < n {
+		match inlines[i] {
+			.Text(s) => {
+				var j = i
+				var total: I64 = 0
+				var count: I64 = 0
+				var only = ""
+				for j < n {
+					match inlines[j] {
+						.Text(t) => {
+							if t.Len() > 0 {
+								total += t.Len()
+								count += 1
+								only = t
+							}
+							j += 1
+						}
+						_ => break
+					}
+				}
+				if count == 1 {
+					res.Push(Inline.Text(only))
+				} else if count > 1 {
+					let sb = StringBuilder.WithCapacity(total)
+					var k = i
+					for k < j {
+						match inlines[k] {
+							.Text(t) => if t.Len() > 0 { sb.Append(t) }
+							_ => {}
+						}
+						k += 1
+					}
+					res.Push(Inline.Text(sb.Build()))
+				}
+				i = j
+			}
+			_ => {
+				res.Push(inlines[i])
+				i += 1
+			}
+		}
+	}
+	res
+}
+
+fun RepeatByteStr(ch: U8, count: I64) -> String {
+	let sb = StringBuilder.New()
+	var i: I64 = 0
+	for i < count {
+		sb.AppendByte(ch)
+		i += 1
+	}
+	sb.Build()
+}
+
+fun TokensToInlines(tokens: List[InlineToken], startIdx: I64, endIdx: I64) -> ResolvedInlines {
+	let raw: List[Inline] = []
+	var maxDepth: I64 = 0
+	var i = startIdx
+	for i < endIdx {
+		match tokens[i] {
+			.Node(node, depth) => {
+				raw.Push(node)
+				if depth > maxDepth {
+					maxDepth = depth
+				}
+			}
+			.Delim(ch, cnt, _, _, _) => {
+				if cnt > 0 {
+					raw.Push(Inline.Text(RepeatByteStr(ch, cnt)))
+					if maxDepth < 1 {
+						maxDepth = 1
+					}
+				}
+			}
+			.Bracket(isImage, _, _) => {
+				raw.Push(Inline.Text(if isImage { "![" } else { "[" }))
+				if maxDepth < 1 {
+					maxDepth = 1
+				}
+			}
+			.Dead => {}
+		}
+		i += 1
+	}
+	ResolvedInlines{ nodes: MergeAdjacentText(raw); depth: maxDepth }
+}
+
+fun ResolveDelimiters(initialTokens: List[InlineToken]) -> ResolvedInlines {
+	let tokens = initialTokens
+	var closerIdx: I64 = 0
+
+	for closerIdx < tokens.Len() {
+		let closer = tokens[closerIdx]
+		var cCh: U8 = 0
+		var cCnt: I64 = 0
+		var cOrig: I64 = 0
+		var cOpen = false
+		var cClose = false
+		match closer {
+			.Delim(ch, cnt, orig, canO, canC) => {
+				cCh = ch
+				cCnt = cnt
+				cOrig = orig
+				cOpen = canO
+				cClose = canC
+			}
+			_ => {
+				closerIdx += 1
+				continue
+			}
+		}
+		if !cClose || cCnt <= 0 {
+			closerIdx += 1
+			continue
+		}
+
+		// Search backwards for matching opener
+		var openerIdx = closerIdx - 1
+		var foundOpener = -1
+		var oCnt: I64 = 0
+		var oOrig: I64 = 0
+		var oOpen = false
+		var oClose = false
+
+		for openerIdx >= 0 {
+			match tokens[openerIdx] {
+				.Delim(ch, cnt, orig, canO, canC) => {
+					if ch == cCh && canO && cnt > 0 {
+						var eligible = true
+						if cCh == b'~' {
+							if cnt != 2 || cCnt != 2 {
+								eligible = false
+							}
+						} else if canO && canC || cOpen && cClose {
+							if (orig + cOrig) % 3 == 0 && !(orig % 3 == 0 && cOrig % 3 == 0) {
+								eligible = false
+							}
+						}
+						if eligible {
+							foundOpener = openerIdx
+							oCnt = cnt
+							oOrig = orig
+							oOpen = canO
+							oClose = canC
+							break
+						}
+					}
+				}
+				_ => {}
+			}
+			openerIdx -= 1
+		}
+
+		if foundOpener < 0 {
+			closerIdx += 1
+			continue
+		}
+
+		let useCnt: I64 = if cCh == b'~' {
+			2
+		} else if oCnt >= 2 && cCnt >= 2 {
+			2
+		} else {
+			1
+		}
+
+		let innerRes = TokensToInlines(tokens, foundOpener + 1, closerIdx)
+		let nodeDepth = innerRes.depth + 1
+		if nodeDepth > MAX_INLINE_DEPTH { break }
+		let innerNodes = innerRes.nodes
+		let wrapped = if cCh == b'~' {
+			Inline.Strikethrough(innerNodes)
+		} else if useCnt == 2 {
+			Inline.Strong(innerNodes)
+		} else {
+			Inline.Emphasis(innerNodes)
+		}
+
+		// Collapse the matched pair in place to avoid copying the entire token list per match.
+		let remOpener = oCnt - useCnt
+		var writePos = foundOpener
+		if remOpener > 0 {
+			tokens[writePos] = InlineToken.Delim(cCh, remOpener, oOrig, oOpen, oClose)
+			writePos += 1
+		}
+		tokens[writePos] = InlineToken.Node(wrapped, nodeDepth)
+		writePos += 1
+		let remCloser = cCnt - useCnt
+		var newCloserPos = -1
+		if remCloser > 0 {
+			tokens[writePos] = InlineToken.Delim(cCh, remCloser, cOrig, cOpen, cClose)
+			newCloserPos = writePos
+			writePos += 1
+		}
+		var deadIdx = writePos
+		for deadIdx <= closerIdx {
+			tokens[deadIdx] = InlineToken.Dead
+			deadIdx += 1
+		}
+
+		if newCloserPos >= 0 {
+			closerIdx = newCloserPos
+		} else {
+			closerIdx += 1
+		}
+	}
+
+	TokensToInlines(tokens, 0, tokens.Len())
+}

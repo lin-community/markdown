@@ -1,6 +1,6 @@
 [package]
 name = "markdown"
-version = "0.1.5"
+version = "0.1.6"
 lin = ">=0.21.0"
 entry = "src"
 description = "Pure-Lin CommonMark and GFM Markdown AST parser, safe HTML renderer, and heading/TOC extractor."

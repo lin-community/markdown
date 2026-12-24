@@ -1,0 +1,356 @@
+import std.strings
+
+/// Splits a GFM pipe table row on unescaped `|` and converts escaped `\|` to `|` within cells.
+fun SplitTableCells(line: String) -> List[String] {
+	var s = TrimSpacesTabs(line)
+	if s.StartsWith("|") {
+		s = s[1..s.Len()]
+	}
+	if s.EndsWith("|") && CountTrailingBackslashes(s, s.Len() - 1) % 2 == 0 {
+		s = s[0..s.Len() - 1]
+	}
+	let cells: List[String] = []
+	var sb = StringBuilder.New()
+	var i: I64 = 0
+	for i < s.Len() {
+		let b = s.ByteAt(i)
+		if b == b'\\' {
+			var bsCount: I64 = 0
+			var k = i
+			for k < s.Len() && s.ByteAt(k) == b'\\' {
+				bsCount += 1
+				k += 1
+			}
+			if k < s.Len() && s.ByteAt(k) == b'|' {
+				if bsCount % 2 == 1 {
+					var r: I64 = 0
+					for r < bsCount - 1 {
+						sb.AppendByte(b'\\')
+						r += 1
+					}
+					sb.AppendByte(b'|')
+					i = k + 1
+					continue
+				} else {
+					var r: I64 = 0
+					for r < bsCount {
+						sb.AppendByte(b'\\')
+						r += 1
+					}
+					cells.Push(TrimSpacesTabs(sb.Build()))
+					sb = StringBuilder.New()
+					i = k + 1
+					continue
+				}
+			}
+		}
+		if b == b'|' {
+			cells.Push(TrimSpacesTabs(sb.Build()))
+			sb = StringBuilder.New()
+			i += 1
+			continue
+		}
+		sb.AppendByte(b)
+		i += 1
+	}
+	cells.Push(TrimSpacesTabs(sb.Build()))
+	cells
+}
+
+fun TryParseTableDelimiterRow(line: String) -> ?List[TableAlign] {
+	let ind = CountIndent(line)
+	if ind.0 >= 4 { return .None }
+	if !HasUnescapedPipe(line) { return .None }
+	let rawCells = SplitTableCells(line)
+	if rawCells.Len() == 0 { return .None }
+	let aligns: List[TableAlign] = []
+	for cell in rawCells {
+		if cell.Len() == 0 { return .None }
+		var start = 0
+		var end = cell.Len()
+		var leftColon = false
+		var rightColon = false
+		if cell.ByteAt(0) == b':' {
+			leftColon = true
+			start = 1
+		}
+		if end > start && cell.ByteAt(end - 1) == b':' {
+			rightColon = true
+			end -= 1
+		}
+		if end <= start { return .None }
+		var k = start
+		for k < end {
+			if cell.ByteAt(k) != b'-' { return .None }
+			k += 1
+		}
+		if leftColon && rightColon {
+			aligns.Push(TableAlign.Center)
+		} else if leftColon {
+			aligns.Push(TableAlign.Left)
+		} else if rightColon {
+			aligns.Push(TableAlign.Right)
+		} else {
+			aligns.Push(TableAlign.None)
+		}
+	}
+	.Some(aligns)
+}
+
+fun IsValidTableStart(lines: List[String], idx: I64) -> Bool {
+	if idx + 1 >= lines.Len() { return false }
+	let hdrLine = lines[idx]
+	if IsBlankLine(hdrLine) { return false }
+	let hdrInd = CountIndent(hdrLine)
+	if hdrInd.0 >= 4 { return false }
+	if !HasUnescapedPipe(hdrLine) { return false }
+	if let .Some(_) = TryParseAtxHeading(hdrLine) {
+		return false
+	}
+	if let .Some(_) = TryParseFenceOpen(hdrLine) {
+		return false
+	}
+	if let .Some(_) = TryStripBlockQuote(hdrLine) {
+		return false
+	}
+	if IsThematicBreak(hdrLine) { return false }
+	match TryParseTableDelimiterRow(lines[idx + 1]) {
+		.None => false
+		.Some(aligns) => {
+			let hdrCells = SplitTableCells(hdrLine)
+			hdrCells.Len() == aligns.Len()
+		}
+	}
+}
+
+// ============================================================================
+// Reference Link Definition Parser
+// ============================================================================
+
+/// Parses `(destination, title, endPos)` starting after `(` for inline links or after `:` for ref defs.
+fun ParseDestination(src: String, pos: I64) -> ?struct(String, I64) {
+	if pos >= src.Len() { return .None }
+	if src.ByteAt(pos) == b'<' {
+		var i = pos + 1
+		for i < src.Len() {
+			let b = src.ByteAt(i)
+			if b == b'\n' || b == b'\r' { return .None }
+			if b == b'\\' && i + 1 < src.Len() {
+				i += 2
+				continue
+			}
+			if b == b'<' { return .None }
+			if b == b'>' {
+				let dest = UnescapeBackslash(src[pos + 1..i])
+				return .Some(.(dest, i + 1))
+			}
+			i += 1
+		}
+		return .None
+	}
+
+	var i = pos
+	var parenDepth: I64 = 0
+	for i < src.Len() {
+		let b = src.ByteAt(i)
+		if b <= 0x20 as U8 || b == 0x7F as U8 { break }
+		if b == b'\\' && i + 1 < src.Len() && IsAsciiPunct(src.ByteAt(i + 1)) {
+			i += 2
+			continue
+		}
+		if b == b'(' {
+			parenDepth += 1
+			if parenDepth > 32 { return .None }
+			i += 1
+		} else if b == b')' {
+			if parenDepth == 0 { break }
+			parenDepth -= 1
+			i += 1
+		} else {
+			i += 1
+		}
+	}
+	if parenDepth != 0 || i == pos { return .None }
+	let dest = UnescapeBackslash(src[pos..i])
+	.Some(.(dest, i))
+}
+
+fun ParseOptionalTitle(src: String, pos: I64) -> ?struct(String, I64) {
+	if pos >= src.Len() { return .None }
+	let openCh = src.ByteAt(pos)
+	if openCh != b'"' && openCh != b'\'' && openCh != b'(' { return .None }
+	let closeCh: U8 = if openCh == b'(' { b')' } else { openCh }
+	var i = pos + 1
+	for i < src.Len() {
+		let b = src.ByteAt(i)
+		if b == b'\\' && i + 1 < src.Len() {
+			i += 2
+			continue
+		}
+		if openCh == b'(' && b == b'(' { return .None }
+		if b == closeCh {
+			let title = UnescapeBackslash(src[pos + 1..i])
+			return .Some(.(title, i + 1))
+		}
+		i += 1
+	}
+	.None
+}
+
+fun FindLineIndexForEndOffset(lineEnds: List[I64], offset: I64) -> I64 {
+	var k = 0
+	for k < lineEnds.Len() {
+		if lineEnds[k] == offset { return k }
+		k += 1
+	}
+	-1
+}
+
+@NoGC
+fun SkipWsSingleNewline(src: String, pos: I64) -> struct(I64, Bool) {
+	var i = pos
+	var moved = false
+	var seenNewline = false
+	for i < src.Len() {
+		let b = src.ByteAt(i)
+		if b == b' ' || b == b'\t' {
+			i += 1
+			moved = true
+		} else if b == b'\n' && !seenNewline {
+			seenNewline = true
+			i += 1
+			moved = true
+		} else {
+			break
+		}
+	}
+	.(i, moved)
+}
+
+/// Attempts to parse a link reference definition `[label]: url "title"` starting at `lines[idx]`.
+fun TryParseLinkDef(lines: List[String], idx: I64) -> ?struct(String, LinkDef, I64) {
+	if idx >= lines.Len() || IsBlankLine(lines[idx]) { return .None }
+	let ind = CountIndent(lines[idx])
+	if ind.0 >= 4 || ind.1 >= lines[idx].Len() || lines[idx].ByteAt(ind.1) != b'[' {
+		return .None
+	}
+
+	// Join up to 8 consecutive non-blank lines with '\n'
+	let sb = StringBuilder.New()
+	let lineEnds: List[I64] = []
+	var k = idx
+	let limit = if idx + 8 < lines.Len() { idx + 8 } else { lines.Len() }
+	for k < limit && !IsBlankLine(lines[k]) {
+		if k > idx {
+			sb.AppendByte(b'\n')
+		}
+		sb.Append(lines[k])
+		lineEnds.Push(sb.Len())
+		k += 1
+	}
+	let win = sb.Build()
+
+	var i = ind.1 + 1
+	let labelStart = i
+	var labelClose = -1
+	for i < win.Len() && i - labelStart <= 999 {
+		let b = win.ByteAt(i)
+		if b == b'\\' && i + 1 < win.Len() {
+			i += 2
+			continue
+		}
+		if b == b'[' { return .None }
+		if b == b']' {
+			labelClose = i
+			break
+		}
+		i += 1
+	}
+	if labelClose < 0 || labelClose + 1 >= win.Len() || win.ByteAt(labelClose + 1) != b':' {
+		return .None
+	}
+	let normLabel = NormalizeRefLabel(win[labelStart..labelClose])
+	if normLabel == "" { return .None }
+
+	let afterColon = SkipWsSingleNewline(win, labelClose + 2)
+	let destRes = match ParseDestination(win, afterColon.0) {
+		.None => return .None
+		.Some(d) => d
+	}
+	let dest = destRes.0
+	let afterDest = destRes.1
+
+	// Check if destination alone finishes a line
+	var eolCheck = afterDest
+	for eolCheck < win.Len() && IsSpaceOrTab(win.ByteAt(eolCheck)) {
+		eolCheck += 1
+	}
+	let destOnlyLine = FindLineIndexForEndOffset(lineEnds, eolCheck)
+
+	// Check optional title separated by spaces/tabs or single newline
+	let wsBeforeTitle = SkipWsSingleNewline(win, afterDest)
+	if wsBeforeTitle.1 && wsBeforeTitle.0 < win.Len() {
+		if let .Some(titleRes) = ParseOptionalTitle(win, wsBeforeTitle.0) {
+			var afterTitle = titleRes.1
+			for afterTitle < win.Len() && IsSpaceOrTab(win.ByteAt(afterTitle)) {
+				afterTitle += 1
+			}
+			let titleEndLine = FindLineIndexForEndOffset(lineEnds, afterTitle)
+			if titleEndLine >= 0 {
+				return .Some(.(normLabel, LinkDef{ url: dest; title: titleRes.0 }, idx + titleEndLine + 1))
+			}
+		}
+	}
+
+	if destOnlyLine >= 0 {
+		return .Some(.(normLabel, LinkDef{ url: dest; title: "" }, idx + destOnlyLine + 1))
+	}
+	.None
+}
+
+// ============================================================================
+// Phase 1: Block Structure Parser
+// ============================================================================
+
+fun CanInterruptParagraph(lines: List[String], idx: I64) -> Bool {
+	let line = lines[idx]
+	if IsBlankLine(line) { return true }
+	if let .Some(_) = TryParseSetextUnderline(line) {
+		return true
+	}
+	if IsThematicBreak(line) { return true }
+	if let .Some(_) = TryParseAtxHeading(line) {
+		return true
+	}
+	if let .Some(_) = TryParseFenceOpen(line) {
+		return true
+	}
+	if let .Some(_) = TryStripBlockQuote(line) {
+		return true
+	}
+	if IsValidTableStart(lines, idx) { return true }
+	if let .Some(lm) = TryParseListMarker(line) {
+		if !lm.isEmptyFirstLine {
+			if !lm.ordered || lm.startNum == 1 { return true }
+		}
+	}
+	false
+}
+
+fun CanInterruptTableBody(line: String) -> Bool {
+	if IsBlankLine(line) { return true }
+	if IsThematicBreak(line) { return true }
+	if let .Some(_) = TryParseAtxHeading(line) {
+		return true
+	}
+	if let .Some(_) = TryParseFenceOpen(line) {
+		return true
+	}
+	if let .Some(_) = TryStripBlockQuote(line) {
+		return true
+	}
+	if let .Some(_) = TryParseListMarker(line) {
+		return true
+	}
+	false
+}

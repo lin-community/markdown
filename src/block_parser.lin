@@ -1,0 +1,512 @@
+import std.strings
+
+fun ParseRawBlocks(lines: List[String], defs: Map[String, LinkDef], depth: I64) -> List[RawBlock] {
+	let out: List[RawBlock] = []
+	var i: I64 = 0
+	let n = lines.Len()
+
+	for i < n {
+		let line = lines[i]
+
+		// 1. Blank line
+		if IsBlankLine(line) {
+			i += 1
+			continue
+		}
+
+		// 2. Indented code block (4+ columns)
+		let ind = CountIndent(line)
+		if ind.0 >= 4 {
+			let codeLines: List[String] = []
+			for i < n {
+				let cur = lines[i]
+				let curInd = CountIndent(cur)
+				if curInd.0 >= 4 {
+					codeLines.Push(StripColumns(cur, 4))
+					i += 1
+				} else if IsBlankLine(cur) {
+					codeLines.Push(StripColumns(cur, 4))
+					i += 1
+				} else {
+					break
+				}
+			}
+			// Trim trailing blank lines from indented code block
+			for codeLines.Len() > 0 && IsBlankLine(codeLines[codeLines.Len() - 1]) {
+				_ = codeLines.Pop()
+			}
+			let sb = StringBuilder.New()
+			for cl in codeLines {
+				sb.Append(cl)
+				sb.AppendByte(b'\n')
+			}
+			out.Push(RawBlock.CodeBlock("", sb.Build()))
+			continue
+		}
+
+		// 3. ATX Heading (`#`..`######`)
+		if let .Some(h) = TryParseAtxHeading(line) {
+			out.Push(RawBlock.Heading(h.0, h.1))
+			i += 1
+			continue
+		}
+
+		// 4. Fenced Code Block (``` or ~~~, length >= 3)
+		if let .Some(fence) = TryParseFenceOpen(line) {
+			i += 1
+			let sb = StringBuilder.New()
+			for i < n {
+				if IsFenceClose(lines[i], fence.ch, fence.len) {
+					i += 1
+					break
+				}
+				sb.Append(StripColumns(lines[i], fence.indent))
+				sb.AppendByte(b'\n')
+				i += 1
+			}
+			out.Push(RawBlock.CodeBlock(fence.info, sb.Build()))
+			continue
+		}
+
+		// 5. Thematic Break (`---`, `***`, `___`)
+		if IsThematicBreak(line) {
+			out.Push(RawBlock.ThematicBreak)
+			i += 1
+			continue
+		}
+
+		// 6. Blockquote (`>`) — bounded nesting depth; deeper markers fall back to paragraph text
+		if depth < MAX_BLOCK_DEPTH {
+			if let .Some(firstInner) = TryStripBlockQuote(line) {
+				let innerLines: List[String] = [firstInner]
+				i += 1
+				for i < n {
+					if let .Some(nextInner) = TryStripBlockQuote(lines[i]) {
+						innerLines.Push(nextInner)
+						i += 1
+					} else if !IsBlankLine(lines[i]) && !IsBlankLine(innerLines[innerLines.Len() - 1]) && !CanInterruptParagraph(lines, i) {
+						// Lazy continuation line when previous inner line was plain text
+						let prevInner = innerLines[innerLines.Len() - 1]
+						let prevIsSpecial = IsThematicBreak(prevInner) || TryParseAtxHeading(prevInner) != .None || TryParseFenceOpen(prevInner) != .None
+						if !prevIsSpecial {
+							innerLines.Push(lines[i])
+							i += 1
+						} else {
+							break
+						}
+					} else {
+						break
+					}
+				}
+				let innerBlocks = ParseRawBlocks(innerLines, defs, depth + 1)
+				out.Push(RawBlock.BlockQuote(innerBlocks))
+				continue
+			}
+		}
+
+		// 7. GFM Pipe Table
+		if IsValidTableStart(lines, i) {
+			let headerCells = SplitTableCells(lines[i])
+			let aligns: List[TableAlign] = match TryParseTableDelimiterRow(lines[i + 1]) {
+				.Some(a) => a
+				.None => []
+			}
+			let numCols = aligns.Len()
+			i += 2
+			let rows: List[List[String]] = []
+			for i < n {
+				let rLine = lines[i]
+				if CanInterruptTableBody(rLine) { break }
+				if CountIndent(rLine).0 >= 4 { break }
+				let rawRow = SplitTableCells(rLine)
+				let normRow: List[String] = []
+				var c: I64 = 0
+				for c < numCols {
+					if c < rawRow.Len() {
+						normRow.Push(rawRow[c])
+					} else {
+						normRow.Push("")
+					}
+					c += 1
+				}
+				rows.Push(normRow)
+				i += 1
+			}
+			out.Push(RawBlock.Table(aligns, headerCells, rows))
+			continue
+		}
+
+		// 8. List (`-`, `*`, `+`, `1.`, `1)`) + GFM Task Lists — bounded nesting depth
+		if depth < MAX_BLOCK_DEPTH {
+			if let .Some(firstMarker) = TryParseListMarker(line) {
+				let listOrdered = firstMarker.ordered
+				let listDelim = firstMarker.delim
+				let listStartNum = firstMarker.startNum
+				let items: List[RawListItem] = []
+
+				for i < n {
+					let curMarker = match TryParseListMarker(lines[i]) {
+						.None => break
+						.Some(m) => m
+					}
+					if curMarker.ordered != listOrdered || curMarker.delim != listDelim { break }
+
+					let itemLines: List[String] = [curMarker.firstLine]
+					let contentIndent = curMarker.contentIndent
+					i += 1
+
+					for i < n {
+						let sub = lines[i]
+						if IsBlankLine(sub) {
+							// Look ahead past consecutive blank lines
+							var look = i
+							for look < n && IsBlankLine(lines[look]) {
+								look += 1
+							}
+							if look >= n {
+								i = look
+								break
+							}
+							let afterBlankInd = CountIndent(lines[look])
+							if afterBlankInd.0 >= contentIndent {
+								// Blank lines belong inside this list item
+								for i < look {
+									itemLines.Push("")
+									i += 1
+								}
+								continue
+							}
+							// Otherwise this item ends; consume separating blank lines if next line continues same list
+							if let .Some(nextM) = TryParseListMarker(lines[look]) {
+								if nextM.ordered == listOrdered && nextM.delim == listDelim {
+									i = look
+								}
+							}
+							break
+						}
+
+						let subInd = CountIndent(sub)
+						if subInd.0 >= contentIndent {
+							itemLines.Push(StripColumns(sub, contentIndent))
+							i += 1
+						} else {
+							// Check if unindented line starts a sibling item or interrupting block
+							if CanInterruptParagraph(lines, i) || TryParseListMarker(sub) != .None { break }
+							// Lazy paragraph continuation inside list item (only if previous line was non-blank)
+							if itemLines.Len() > 0 && !IsBlankLine(itemLines[itemLines.Len() - 1]) {
+								itemLines.Push(TrimLeftSpacesTabs(sub))
+								i += 1
+							} else {
+								break
+							}
+						}
+					}
+
+					// Detect GFM task list prefix (`[ ]`, `[x]`, `[X]`) on first non-empty line if at line 0
+					var checked: ?Bool = .None
+					if itemLines.Len() > 0 {
+						let fl = itemLines[0]
+						if fl.StartsWith("[ ]") || fl.StartsWith("[x]") || fl.StartsWith("[X]") {
+							if fl.Len() == 3 {
+								let mark = fl.ByteAt(1)
+								checked = .Some(mark == b'x' || mark == b'X')
+								itemLines[0] = ""
+							} else if IsSpaceOrTab(fl.ByteAt(3)) {
+								let mark = fl.ByteAt(1)
+								checked = .Some(mark == b'x' || mark == b'X')
+								itemLines[0] = fl[4..fl.Len()]
+							}
+						}
+					}
+
+					let itemBlocks = ParseRawBlocks(itemLines, defs, depth + 1)
+					items.Push(RawListItem{ checked: checked; blocks: itemBlocks })
+				}
+
+				out.Push(RawBlock.ListBlock(listOrdered, listStartNum, items))
+				continue
+			}
+		}
+
+		// 9. Reference Link Definition (`[id]: https://... "Title"`)
+		if let .Some(defRes) = TryParseLinkDef(lines, i) {
+			let label = defRes.0
+			let linkDef = defRes.1
+			let nextIdx = defRes.2
+			if !defs.Has(label) {
+				defs.Set(label, linkDef)
+			}
+			i = nextIdx
+			continue
+		}
+
+		// 10. Paragraph (or Setext Heading if followed by `===` / `---`)
+		let paraLines: List[String] = [TrimLeftSpacesTabs(line)]
+		i += 1
+		var setextLevel: I64 = 0
+		for i < n {
+			let nextLine = lines[i]
+			if IsBlankLine(nextLine) { break }
+			if let .Some(lvl) = TryParseSetextUnderline(nextLine) {
+				setextLevel = lvl
+				i += 1
+				break
+			}
+			if CanInterruptParagraph(lines, i) { break }
+			paraLines.Push(TrimLeftSpacesTabs(nextLine))
+			i += 1
+		}
+
+		let rawContent = if paraLines.Len() == 1 {
+			TrimRightSpacesTabs(paraLines[0])
+		} else {
+			let sb = StringBuilder.New()
+			var pi: I64 = 0
+			for pi < paraLines.Len() {
+				if pi > 0 {
+					sb.AppendByte(b'\n')
+				}
+				sb.Append(paraLines[pi])
+				pi += 1
+			}
+			TrimRightSpacesTabs(sb.Build())
+		}
+		if setextLevel > 0 {
+			out.Push(RawBlock.Heading(setextLevel, rawContent))
+		} else {
+			out.Push(RawBlock.Paragraph(rawContent))
+		}
+	}
+
+	out
+}
+
+// ============================================================================
+// Phase 2: Inline Parser, Delimiter Stack & GitHub-Style Heading Slugs
+// ============================================================================
+
+const MAX_INLINE_DEPTH: I64 = 64
+const MAX_BLOCK_DEPTH: I64 = 64
+
+enum InlineToken {
+	Node(Inline, I64)
+	Delim(U8, I64, I64, Bool, Bool)
+	Bracket(Bool, Bool, I64)
+	Dead
+}
+
+struct ResolvedInlines {
+	nodes: List[Inline]
+	depth: I64
+}
+
+struct CharClass {
+	isSpace: Bool
+	isPunct: Bool
+}
+
+@NoGC
+fun DecodeUtf8Forward(s: String, pos: I64) -> struct(I64, I64) {
+	let b0 = s.ByteAt(pos)
+	if b0 < 0x80 as U8 { return .(b0 as I64, 1) }
+	let n = s.Len()
+	if b0 >= 0xC2 as U8 && b0 <= 0xDF as U8 && pos + 1 < n {
+		let cp = (b0 & 0x1F as U8) as I64 << 6 | (s.ByteAt(pos + 1) & 0x3F as U8) as I64
+		return .(cp, 2)
+	}
+	if b0 >= 0xE0 as U8 && b0 <= 0xEF as U8 && pos + 2 < n {
+		let cp = (b0 & 0x0F as U8) as I64 << 12 | (s.ByteAt(pos + 1) & 0x3F as U8) as I64 << 6 | (s.ByteAt(pos + 2) & 0x3F as U8) as I64
+		return .(cp, 3)
+	}
+	if b0 >= 0xF0 as U8 && b0 <= 0xF4 as U8 && pos + 3 < n {
+		let cp = (b0 & 0x07 as U8) as I64 << 18 | (s.ByteAt(pos + 1) & 0x3F as U8) as I64 << 12 | (s.ByteAt(pos + 2) & 0x3F as U8) as I64 << 6 | (s.ByteAt(pos + 3) & 0x3F as U8) as I64
+		return .(cp, 4)
+	}
+	.(0xFFFD, 1)
+}
+
+@NoGC
+fun DecodeUtf8Backward(s: String, endPos: I64) -> I64 {
+	var start = endPos - 1
+	var steps = 0
+	for start > 0 && steps < 3 && s.ByteAt(start) & 0xC0 as U8 == 0x80 as U8 {
+		start -= 1
+		steps += 1
+	}
+	DecodeUtf8Forward(s, start).0
+}
+
+@NoGC
+fun ClassifyCodepoint(cp: I64) -> CharClass {
+	if cp < 128 {
+		let b = cp as U8
+		let sp = b == b' ' || b == b'\t' || b == b'\n' || b == b'\r' || b == 0x0C as U8 || b == 0x0B as U8
+		let pt = IsAsciiPunct(b)
+		return CharClass{ isSpace: sp; isPunct: pt }
+	}
+	let uniSpace = cp == 0x00A0 || cp == 0x1680 || cp >= 0x2000 && cp <= 0x200A || cp == 0x202F || cp == 0x205F || cp == 0x3000
+	if uniSpace { return CharClass{ isSpace: true; isPunct: false } }
+	let uniPunct = cp >= 0x00A1 && cp <= 0x00BF || cp >= 0x2010 && cp <= 0x2027 || cp >= 0x2030 && cp <= 0x205E || cp >= 0x3001 && cp <= 0x303F || cp >= 0xFE10 && cp <= 0xFE6F || cp >= 0xFF01 && cp <= 0xFF0F || cp >= 0xFF1A && cp <= 0xFF20 || cp >= 0xFF3B && cp <= 0xFF40 || cp >= 0xFF5B && cp <= 0xFF65
+	CharClass{ isSpace: false; isPunct: uniPunct }
+}
+
+@NoGC
+fun ClassifyBefore(s: String, pos: I64) -> CharClass {
+	if pos <= 0 { return CharClass{ isSpace: true; isPunct: false } }
+	ClassifyCodepoint(DecodeUtf8Backward(s, pos))
+}
+
+@NoGC
+fun ClassifyAfter(s: String, endPos: I64) -> CharClass {
+	if endPos >= s.Len() { return CharClass{ isSpace: true; isPunct: false } }
+	ClassifyCodepoint(DecodeUtf8Forward(s, endPos).0)
+}
+
+fun NormalizeCodeSpan(raw: String) -> String {
+	var hasNewline = false
+	var scan: I64 = 0
+	for scan < raw.Len() {
+		if raw.ByteAt(scan) == b'\n' {
+			hasNewline = true
+			break
+		}
+		scan += 1
+	}
+	if !hasNewline {
+		let rn = raw.Len()
+		if rn < 2 || raw.ByteAt(0) != b' ' || raw.ByteAt(rn - 1) != b' ' { return raw }
+		var allSpaces = true
+		var k: I64 = 0
+		for k < rn {
+			if raw.ByteAt(k) != b' ' {
+				allSpaces = false
+				break
+			}
+			k += 1
+		}
+		if allSpaces { return raw }
+		return raw[1..rn - 1]
+	}
+	let sb = StringBuilder.WithCapacity(raw.Len())
+	var allSpaces = true
+	var i = 0
+	for i < raw.Len() {
+		let b = raw.ByteAt(i)
+		if b == b'\n' {
+			sb.AppendByte(b' ')
+		} else {
+			if b != b' ' {
+				allSpaces = false
+			}
+			sb.AppendByte(b)
+		}
+		i += 1
+	}
+	let s = sb.Build()
+	if !allSpaces && s.Len() >= 2 && s.ByteAt(0) == b' ' && s.ByteAt(s.Len() - 1) == b' ' {
+		s[1..s.Len() - 1]
+	} else {
+		s
+	}
+}
+
+@NoGC
+fun FindClosingBackticks(src: String, startPos: I64, tickLen: I64) -> I64 {
+	var i = startPos
+	let n = src.Len()
+	for i < n {
+		if src.ByteAt(i) == b'`' {
+			var run: I64 = 0
+			let runStart = i
+			for i < n && src.ByteAt(i) == b'`' {
+				run += 1
+				i += 1
+			}
+			if run == tickLen { return runStart }
+		} else {
+			i += 1
+		}
+	}
+	-1
+}
+
+fun TryParseAutolink(src: String, pos: I64) -> ?struct(Inline, I64) {
+	if pos >= src.Len() || src.ByteAt(pos) != b'<' { return .None }
+	var closeIdx = -1
+	var i = pos + 1
+	for i < src.Len() {
+		let b = src.ByteAt(i)
+		if b == b'>' {
+			closeIdx = i
+			break
+		}
+		if b <= 0x20 as U8 || b == b'<' || b == 0x7F as U8 { return .None }
+		i += 1
+	}
+	if closeIdx <= pos + 1 { return .None }
+	let inner = src[pos + 1..closeIdx]
+
+	// 1. Absolute URI autolink: scheme (`[A-Za-z][A-Za-z0-9+.-]{1,31}`) + `:` + rest
+	var colonIdx = -1
+	var k = 0
+	for k < inner.Len() {
+		if inner.ByteAt(k) == b':' {
+			colonIdx = k
+			break
+		}
+		k += 1
+	}
+	if colonIdx >= 2 && colonIdx <= 32 && inner.ByteAt(0).IsAsciiAlpha() {
+		var validScheme = true
+		var sIdx = 1
+		for sIdx < colonIdx {
+			let sb = inner.ByteAt(sIdx)
+			if !sb.IsAsciiAlnum() && sb != b'+' && sb != b'.' && sb != b'-' {
+				validScheme = false
+				break
+			}
+			sIdx += 1
+		}
+		if validScheme {
+			return .Some(.(Inline.Link([Inline.Text(inner)], inner, ""), closeIdx + 1))
+		}
+	}
+
+	// 2. Email autolink: local@domain
+	var atIdx = -1
+	k = 0
+	for k < inner.Len() {
+		if inner.ByteAt(k) == b'@' {
+			if atIdx >= 0 { return .None }
+			atIdx = k
+		}
+		k += 1
+	}
+	if atIdx > 0 && atIdx + 1 < inner.Len() {
+		var validEmail = true
+		var ei = 0
+		for ei < atIdx {
+			let eb = inner.ByteAt(ei)
+			let ok = eb.IsAsciiAlnum() || eb == b'.' || eb == b'!' || eb == b'#' || eb == b'$' || eb == b'%' || eb == b'&' || eb == b'\'' || eb == b'*' || eb == b'+' || eb == b'/' || eb == b'=' || eb == b'?' || eb == b'^' || eb == b'_' || eb == b'`' || eb == b'{' || eb == b'|' || eb == b'}' || eb == b'~' || eb == b'-'
+			if !ok {
+				validEmail = false
+				break
+			}
+			ei += 1
+		}
+		var di = atIdx + 1
+		for validEmail && di < inner.Len() {
+			let db = inner.ByteAt(di)
+			if !db.IsAsciiAlnum() && db != b'-' && db != b'.' {
+				validEmail = false
+				break
+			}
+			di += 1
+		}
+		if validEmail && inner.ByteAt(atIdx + 1) != b'.' && inner.ByteAt(inner.Len() - 1) != b'.' && inner.ByteAt(atIdx + 1) != b'-' && inner.ByteAt(inner.Len() - 1) != b'-' {
+			return .Some(.(Inline.Link([Inline.Text(inner)], "mailto:" + inner, ""), closeIdx + 1))
+		}
+	}
+
+	.None
+}

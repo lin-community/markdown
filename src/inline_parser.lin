@@ -1,0 +1,489 @@
+import std.strings
+
+fun ParseInlines(src: String, defs: Map[String, LinkDef]) -> List[Inline] {
+	let tokens: List[InlineToken] = []
+	let brackets: List[I64] = []
+	var textBuf = StringBuilder.New()
+	var i: I64 = 0
+	let n = src.Len()
+
+	for i < n {
+		let b = src.ByteAt(i)
+
+		// 1. Backslash escape or `\\\n` hard break
+		if b == b'\\' {
+			if i + 1 < n {
+				let nextB = src.ByteAt(i + 1)
+				if nextB == b'\n' {
+					let pending = textBuf.Build()
+					if pending.Len() > 0 {
+						tokens.Push(InlineToken.Node(Inline.Text(pending), 1))
+					}
+					textBuf = StringBuilder.New()
+					tokens.Push(InlineToken.Node(Inline.HardBreak, 1))
+					i += 2
+					for i < n && IsSpaceOrTab(src.ByteAt(i)) {
+						i += 1
+					}
+					continue
+				}
+				if IsAsciiPunct(nextB) {
+					textBuf.AppendByte(nextB)
+					i += 2
+					continue
+				}
+			}
+			textBuf.AppendByte(b'\\')
+			i += 1
+			continue
+		}
+
+		// 2. Line break (`  \n` -> HardBreak, `\n` -> SoftBreak)
+		if b == b'\n' {
+			let pending = textBuf.Build()
+			textBuf = StringBuilder.New()
+			var end = pending.Len()
+			var trailingSpaces: I64 = 0
+			for end > 0 && pending.ByteAt(end - 1) == b' ' {
+				trailingSpaces += 1
+				end -= 1
+			}
+			let trimmed = pending[0..end]
+			if trimmed.Len() > 0 {
+				tokens.Push(InlineToken.Node(Inline.Text(trimmed), 1))
+			}
+			if trailingSpaces >= 2 {
+				tokens.Push(InlineToken.Node(Inline.HardBreak, 1))
+			} else {
+				tokens.Push(InlineToken.Node(Inline.SoftBreak, 1))
+			}
+			i += 1
+			for i < n && IsSpaceOrTab(src.ByteAt(i)) {
+				i += 1
+			}
+			continue
+		}
+
+		// 3. Multi-backtick code span
+		if b == b'`' {
+			let tickStart = i
+			var tickLen: I64 = 0
+			for i < n && src.ByteAt(i) == b'`' {
+				tickLen += 1
+				i += 1
+			}
+			let closePos = FindClosingBackticks(src, i, tickLen)
+			if closePos >= 0 {
+				let pending = textBuf.Build()
+				if pending.Len() > 0 {
+					tokens.Push(InlineToken.Node(Inline.Text(pending), 1))
+					textBuf = StringBuilder.New()
+				}
+				let code = NormalizeCodeSpan(src[i..closePos])
+				tokens.Push(InlineToken.Node(Inline.CodeSpan(code), 1))
+				i = closePos + tickLen
+			} else {
+				textBuf.Append(src[tickStart..i])
+			}
+			continue
+		}
+
+		// 4. Autolink (`<https://...>` or `<user@example.com>`)
+		if b == b'<' {
+			if let .Some(autoRes) = TryParseAutolink(src, i) {
+				let pending = textBuf.Build()
+				if pending.Len() > 0 {
+					tokens.Push(InlineToken.Node(Inline.Text(pending), 1))
+					textBuf = StringBuilder.New()
+				}
+				tokens.Push(InlineToken.Node(autoRes.0, 2))
+				i = autoRes.1
+				continue
+			}
+			textBuf.AppendByte(b'<')
+			i += 1
+			continue
+		}
+
+		// 5. Image opener (`![`): push onto iterative bracket stack (no recursive backtracking)
+		if b == b'!' && i + 1 < n && src.ByteAt(i + 1) == b'[' {
+			let pending = textBuf.Build()
+			if pending.Len() > 0 {
+				tokens.Push(InlineToken.Node(Inline.Text(pending), 1))
+				textBuf = StringBuilder.New()
+			}
+			let markerIdx = tokens.Len()
+			tokens.Push(InlineToken.Bracket(true, true, i + 2))
+			brackets.Push(markerIdx)
+			i += 2
+			continue
+		}
+
+		// 6. Link opener (`[`): push onto iterative bracket stack
+		if b == b'[' {
+			let pending = textBuf.Build()
+			if pending.Len() > 0 {
+				tokens.Push(InlineToken.Node(Inline.Text(pending), 1))
+				textBuf = StringBuilder.New()
+			}
+			let markerIdx = tokens.Len()
+			tokens.Push(InlineToken.Bracket(false, true, i + 1))
+			brackets.Push(markerIdx)
+			i += 1
+			continue
+		}
+
+		// 7. Link/image closer (`]`): resolve top opener in O(1) amortized
+		if b == b']' {
+			if brackets.Len() == 0 {
+				textBuf.AppendByte(b']')
+				i += 1
+				continue
+			}
+			let pending = textBuf.Build()
+			if pending.Len() > 0 {
+				tokens.Push(InlineToken.Node(Inline.Text(pending), 1))
+				textBuf = StringBuilder.New()
+			}
+			var openerIdx: I64 = 0
+			if let .Some(poppedIdx) = brackets.Pop() {
+				openerIdx = poppedIdx
+			} else {
+				textBuf.AppendByte(b']')
+				i += 1
+				continue
+			}
+			var isImage = false
+			var active = false
+			var contentStart: I64 = 0
+			match tokens[openerIdx] {
+				.Bracket(img, act, cs) => {
+					isImage = img
+					active = act
+					contentStart = cs
+				}
+				_ => {}
+			}
+
+			if active {
+				let closePos = i
+				let afterBracket = i + 1
+				var matched = false
+				var url = ""
+				var title = ""
+				var nextPos = afterBracket
+
+				if afterBracket < n && src.ByteAt(afterBracket) == b'(' {
+					if let .Some(pRes) = TryParseInlineLinkParens(src, afterBracket) {
+						matched = true
+						url = pRes.0
+						title = pRes.1
+						nextPos = pRes.2
+					}
+				}
+
+				if defs.Len() > 0 {
+					var hadExplicitRefBracket = false
+					if !matched && afterBracket < n && src.ByteAt(afterBracket) == b'[' {
+						if let .Some(rRes) = TryParseRefBracket(src, afterBracket) {
+							hadExplicitRefBracket = true
+							var key = ""
+							if rRes.0 != "" {
+								key = NormalizeRefLabel(rRes.0)
+							} else if closePos - contentStart <= 999 {
+								key = NormalizeRefLabel(src[contentStart..closePos])
+							}
+							if key != "" && defs.Has(key) {
+								let d = defs.GetOr(key, LinkDef{ url: ""; title: "" })
+								matched = true
+								url = d.url
+								title = d.title
+								nextPos = rRes.1
+							}
+						}
+					}
+					if !matched && !hadExplicitRefBracket {
+						if closePos - contentStart <= 999 {
+							let key = NormalizeRefLabel(src[contentStart..closePos])
+							if key != "" && defs.Has(key) {
+								let d = defs.GetOr(key, LinkDef{ url: ""; title: "" })
+								matched = true
+								url = d.url
+								title = d.title
+								nextPos = afterBracket
+							}
+						}
+					}
+				}
+
+				if matched {
+					let childTokens: List[InlineToken] = []
+					var k = openerIdx + 1
+					for k < tokens.Len() {
+						childTokens.Push(tokens[k])
+						k += 1
+					}
+					let childRes = ResolveDelimiters(childTokens)
+					var accept = true
+					var nodeDepth: I64 = 1
+					if !isImage {
+						nodeDepth = childRes.depth + 1
+						if nodeDepth > MAX_INLINE_DEPTH || ContainsLink(childRes.nodes) {
+							accept = false
+						}
+					}
+					if accept {
+						let wrapped: Inline = if isImage { Inline.Image(InlinePlainText(childRes.nodes), url, title) } else { Inline.Link(childRes.nodes, url, title) }
+						for tokens.Len() > openerIdx {
+							_ = tokens.Pop()
+						}
+						tokens.Push(InlineToken.Node(wrapped, nodeDepth))
+						if !isImage {
+							// CommonMark: successful link deactivates earlier link openers.
+							var bi = 0
+							for bi < brackets.Len() {
+								let idx = brackets[bi]
+								match tokens[idx] {
+									.Bracket(img, act, cs) => {
+										if !img && act {
+											tokens[idx] = InlineToken.Bracket(false, false, cs)
+										}
+									}
+									_ => {}
+								}
+								bi += 1
+							}
+						}
+						i = nextPos
+						continue
+					}
+				}
+			}
+
+			// Failed, inactive, or non-matching opener: emit opener literally and keep content tokens.
+			let prefix = if isImage { "![" } else { "[" }
+			tokens[openerIdx] = InlineToken.Node(Inline.Text(prefix), 1)
+			textBuf.AppendByte(b']')
+			i += 1
+			continue
+		}
+
+		// 8. Delimiter runs (`*`, `_`, `~~`)
+		if b == b'*' || b == b'_' || b == b'~' {
+			let runStart = i
+			var runLen: I64 = 0
+			for i < n && src.ByteAt(i) == b {
+				runLen += 1
+				i += 1
+			}
+			if b == b'~' && runLen != 2 {
+				textBuf.Append(src[runStart..i])
+				continue
+			}
+
+			let prev = ClassifyBefore(src, runStart)
+			let next = ClassifyAfter(src, i)
+			let leftFlanking = !next.isSpace && (!next.isPunct || prev.isSpace || prev.isPunct)
+			let rightFlanking = !prev.isSpace && (!prev.isPunct || next.isSpace || next.isPunct)
+
+			var canOpen = false
+			var canClose = false
+			if b == b'_' {
+				// Intraword underscore rule: preserves `snake_case_ident` and `foo__bar__baz`
+				canOpen = leftFlanking && (!rightFlanking || prev.isPunct)
+				canClose = rightFlanking && (!leftFlanking || next.isPunct)
+			} else {
+				canOpen = leftFlanking
+				canClose = rightFlanking
+			}
+
+			if !canOpen && !canClose {
+				textBuf.Append(src[runStart..i])
+				continue
+			}
+
+			let pending = textBuf.Build()
+			if pending.Len() > 0 {
+				tokens.Push(InlineToken.Node(Inline.Text(pending), 1))
+				textBuf = StringBuilder.New()
+			}
+			tokens.Push(InlineToken.Delim(b, runLen, runLen, canOpen, canClose))
+			continue
+		}
+
+		// 9. Plain text: batch contiguous non-special bytes into a single slice append
+		let runStart = i
+		i += 1
+		for i < n {
+			let nb = src.ByteAt(i)
+			if nb == b'\\' || nb == b'\n' || nb == b'`' || nb == b'<' || nb == b'!' || nb == b'[' || nb == b']' || nb == b'*' || nb == b'_' || nb == b'~' {
+				break
+			}
+			i += 1
+		}
+		textBuf.Append(src[runStart..i])
+	}
+
+	let tail = textBuf.Build()
+	if tail.Len() > 0 {
+		tokens.Push(InlineToken.Node(Inline.Text(tail), 1))
+	}
+
+	// Any unclosed bracket openers become literal text.
+	if brackets.Len() > 0 {
+		var bi = 0
+		for bi < brackets.Len() {
+			let idx = brackets[bi]
+			match tokens[idx] {
+				.Bracket(img, _, _) => {
+					tokens[idx] = InlineToken.Node(Inline.Text(if img { "![" } else { "[" }), 1)
+				}
+				_ => {}
+			}
+			bi += 1
+		}
+	}
+
+	let resolved = ResolveDelimiters(tokens)
+	resolved.nodes
+}
+
+/// Generates a base GitHub-style URL anchor slug from heading plain text.
+pub fun Slugify(text: String) -> String {
+	let sb = StringBuilder.New()
+	var prevHyphen = false
+	var i: I64 = 0
+	let t = text.Trim()
+	let n = t.Len()
+
+	for i < n {
+		let b = t.ByteAt(i)
+		if b < 0x80 as U8 {
+			if b.IsAsciiAlnum() || b == b'_' {
+				sb.AppendByte(b.ToAsciiLower())
+				prevHyphen = false
+			} else if (b == b' ' || b == b'\t' || b == b'\n' || b == b'-') && sb.Len() > 0 && !prevHyphen {
+				sb.AppendByte(b'-')
+				prevHyphen = true
+			}
+			i += 1
+		} else {
+			let dec = DecodeUtf8Forward(t, i)
+			let cls = ClassifyCodepoint(dec.0)
+			if cls.isSpace {
+				if sb.Len() > 0 && !prevHyphen {
+					sb.AppendByte(b'-')
+					prevHyphen = true
+				}
+			} else if !cls.isPunct {
+				sb.Append(t[i..i + dec.1])
+				prevHyphen = false
+			}
+			i += dec.1
+		}
+	}
+
+	var res = sb.Build()
+	if res.EndsWith("-") {
+		res = res[0..res.Len() - 1]
+	}
+	if res == "" {
+		"section"
+	} else {
+		res
+	}
+}
+
+struct SlugTracker {
+	counts: Map[String, I64]
+	used: Map[String, Bool]
+}
+
+def SlugTracker {
+	fun New() -> SlugTracker {
+		SlugTracker{ counts: [:]; used: [:] }
+	}
+
+	fun NextSlug(self, base: String) -> String {
+		if !self.counts.Has(base) && !self.used.Has(base) {
+			self.counts.Set(base, 1)
+			self.used.Set(base, true)
+			return base
+		}
+		var n = self.counts.GetOr(base, 1)
+		for true {
+			let candidate = base + "-" + n.ToString()
+			n += 1
+			if !self.used.Has(candidate) {
+				self.counts.Set(base, n)
+				self.used.Set(candidate, true)
+				return candidate
+			}
+		}
+		base
+	}
+}
+
+fun FinalizeBlocks(rawBlocks: List[RawBlock], defs: Map[String, LinkDef], slugs: SlugTracker) -> List[Block] {
+	let out: List[Block] = []
+	for rb in rawBlocks {
+		match rb {
+			.Heading(level, rawText) => {
+				let inlines = ParseInlines(rawText, defs)
+				let plain = InlinePlainText(inlines).Replace("\n", " ").Trim()
+				let baseSlug = Slugify(plain)
+				let uniqueSlug = slugs.NextSlug(baseSlug)
+				out.Push(Block.Heading(level, uniqueSlug, inlines))
+			}
+			.Paragraph(rawText) => {
+				out.Push(Block.Paragraph(ParseInlines(rawText, defs)))
+			}
+			.CodeBlock(info, code) => {
+				out.Push(Block.CodeBlock(info, code))
+			}
+			.BlockQuote(children) => {
+				out.Push(Block.BlockQuote(FinalizeBlocks(children, defs, slugs)))
+			}
+			.ListBlock(ordered, startNum, rawItems) => {
+				let items: List[ListItem] = []
+				for ri in rawItems {
+					items.Push(ListItem{ checked: ri.checked; blocks: FinalizeBlocks(ri.blocks, defs, slugs) })
+				}
+				out.Push(Block.ListBlock(ordered, startNum, items))
+			}
+			.Table(aligns, rawHeaders, rawRows) => {
+				let headers: List[List[Inline]] = []
+				for h in rawHeaders {
+					headers.Push(ParseInlines(h, defs))
+				}
+				let rows: List[List[List[Inline]]] = []
+				for r in rawRows {
+					let rowCells: List[List[Inline]] = []
+					for cell in r {
+						rowCells.Push(ParseInlines(cell, defs))
+					}
+					rows.Push(rowCells)
+				}
+				out.Push(Block.Table(aligns, headers, rows))
+			}
+			.ThematicBreak => {
+				out.Push(Block.ThematicBreak)
+			}
+		}
+	}
+	out
+}
+
+/// Parses a CommonMark + GFM Markdown document into a typed `List[Block]` AST.
+pub fun Parse(md: String) -> List[Block] {
+	let norm = NormalizeInput(md)
+	let lines = SplitLines(norm)
+	let defs: Map[String, LinkDef] = [:]
+	let rawBlocks = ParseRawBlocks(lines, defs, 0)
+	let slugs = SlugTracker.New()
+	FinalizeBlocks(rawBlocks, defs, slugs)
+}
+
+// ============================================================================
+// Safe HTML Renderer & XSS Sanitizer
+// ============================================================================

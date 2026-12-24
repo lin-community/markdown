@@ -1,0 +1,525 @@
+import std.strings
+
+/// Escapes `<`, `>`, `&`, and `"` for safe inclusion in HTML text and double-quoted attributes.
+pub fun EscapeHtml(s: String) -> String {
+	let n = s.Len()
+	var needsEscape = false
+	var scan: I64 = 0
+	for scan < n {
+		let b = s.ByteAt(scan)
+		if b == b'&' || b == b'<' || b == b'>' || b == b'"' {
+			needsEscape = true
+			break
+		}
+		scan += 1
+	}
+	if !needsEscape { return s }
+	let sb = StringBuilder.WithCapacity(n)
+	var i: I64 = 0
+	var chunkStart = 0
+	for i < n {
+		let b = s.ByteAt(i)
+		if b == b'&' || b == b'<' || b == b'>' || b == b'"' {
+			if i > chunkStart {
+				sb.Append(s[chunkStart..i])
+			}
+			if b == b'&' {
+				sb.Append("&amp;")
+			} else if b == b'<' {
+				sb.Append("&lt;")
+			} else if b == b'>' {
+				sb.Append("&gt;")
+			} else {
+				sb.Append("&quot;")
+			}
+			i += 1
+			chunkStart = i
+			continue
+		}
+		i += 1
+	}
+	if chunkStart < n {
+		sb.Append(s[chunkStart..n])
+	}
+	sb.Build()
+}
+
+@NoGC
+fun HexDigitVal(b: U8) -> I64 {
+	if b >= b'0' && b <= b'9' { return (b - b'0') as I64 }
+	if b >= b'a' && b <= b'f' { return 10 + (b - b'a') as I64 }
+	if b >= b'A' && b <= b'F' { return 10 + (b - b'A') as I64 }
+	-1
+}
+
+fun NormalizeUrlForSchemeCheck(raw: String) -> String {
+	// Decode `%XX` and numeric HTML entities `&#...;` while stripping whitespace & control bytes
+	let n = raw.Len()
+	var clean = true
+	var scan: I64 = 0
+	for scan < n {
+		let b = raw.ByteAt(scan)
+		if b <= 0x20 as U8 || b == 0x7F as U8 || b == b'%' || b == b'&' || b >= b'A' && b <= b'Z' {
+			clean = false
+			break
+		}
+		scan += 1
+	}
+	if clean { return raw }
+	let sb = StringBuilder.WithCapacity(n)
+	var i: I64 = 0
+	for i < n {
+		let b = raw.ByteAt(i)
+		if b <= 0x20 as U8 || b == 0x7F as U8 {
+			i += 1
+			continue
+		}
+		if b == b'%' && i + 2 < n {
+			let hi = HexDigitVal(raw.ByteAt(i + 1))
+			let lo = HexDigitVal(raw.ByteAt(i + 2))
+			if hi >= 0 && lo >= 0 {
+				let decoded = (hi << 4 | lo) as U8
+				if decoded > 0x20 as U8 && decoded != 0x7F as U8 {
+					sb.AppendByte(decoded.ToAsciiLower())
+				}
+				i += 3
+				continue
+			}
+		}
+		if b == b'&' && i + 3 < n && raw.ByteAt(i + 1) == b'#' {
+			var k = i + 2
+			var isHex = false
+			if k < n && (raw.ByteAt(k) == b'x' || raw.ByteAt(k) == b'X') {
+				isHex = true
+				k += 1
+			}
+			var code: I64 = 0
+			var digits: I64 = 0
+			for k < n && digits < 8 {
+				let cb = raw.ByteAt(k)
+				let dv = if isHex {
+					HexDigitVal(cb)
+				} else if cb >= b'0' && cb <= b'9' {
+					(cb - b'0') as I64
+				} else {
+					-1
+				}
+				if dv < 0 { break }
+				code = if isHex { code << 4 | dv } else { code * 10 + dv }
+				digits += 1
+				k += 1
+			}
+			if digits > 0 {
+				if k < n && raw.ByteAt(k) == b';' {
+					k += 1
+				}
+				if code > 0x20 && code < 0x7F {
+					sb.AppendByte((code as U8).ToAsciiLower())
+				}
+				i = k
+				continue
+			}
+		}
+		sb.AppendByte(b.ToAsciiLower())
+		i += 1
+	}
+	sb.Build()
+}
+
+/// Returns `true` if `url` is safe from XSS scheme execution (`javascript:`, `vbscript:`, `data:text/html`, etc.).
+pub fun IsSafeUrl(url: String) -> Bool {
+	let norm = NormalizeUrlForSchemeCheck(url)
+	if norm.Len() == 0 { return true }
+
+	// Find first `:`, stopping if `/`, `?`, or `#` appears before `:` (which indicates a relative URL)
+	var colonIdx = -1
+	var i: I64 = 0
+	for i < norm.Len() {
+		let b = norm.ByteAt(i)
+		if b == b'/' || b == b'?' || b == b'#' { return true }
+		if b == b':' {
+			colonIdx = i
+			break
+		}
+		i += 1
+	}
+	if colonIdx < 0 { return true }
+
+	let scheme = norm[0..colonIdx]
+	if scheme == "http" || scheme == "https" || scheme == "mailto" || scheme == "tel" || scheme == "ftp" || scheme == "irc" || scheme == "ircs" {
+		return true
+	}
+	if scheme == "data" {
+		let rest = norm[colonIdx + 1..norm.Len()]
+		// Allow only non-scriptable raster image data URIs (never text/html or image/svg+xml)
+		if rest.StartsWith("image/png;") || rest.StartsWith("image/jpeg;") || rest.StartsWith("image/jpg;") || rest.StartsWith("image/gif;") || rest.StartsWith("image/webp;") || rest.StartsWith("image/bmp;") || rest.StartsWith("image/avif;") {
+			return true
+		}
+		return false
+	}
+	false
+}
+
+fun FirstWord(s: String) -> String {
+	let t = TrimSpacesTabs(s)
+	var i: I64 = 0
+	for i < t.Len() {
+		let b = t.ByteAt(i)
+		if b <= 0x20 as U8 { break }
+		i += 1
+	}
+	t[0..i]
+}
+
+fun AlignAttr(align: TableAlign) -> String {
+	match align {
+		.None => ""
+		.Left => " align=\"left\""
+		.Center => " align=\"center\""
+		.Right => " align=\"right\""
+	}
+}
+
+fun RenderInlinesTo(sb: StringBuilder, inlines: List[Inline], opts: RenderOptions) {
+	for node in inlines {
+		match node {
+			.Text(s) => sb.Append(EscapeHtml(s))
+			.CodeSpan(s) => {
+				sb.Append("<code>")
+				sb.Append(EscapeHtml(s))
+				sb.Append("</code>")
+			}
+			.Emphasis(ch) => {
+				sb.Append("<em>")
+				RenderInlinesTo(sb, ch, opts)
+				sb.Append("</em>")
+			}
+			.Strong(ch) => {
+				sb.Append("<strong>")
+				RenderInlinesTo(sb, ch, opts)
+				sb.Append("</strong>")
+			}
+			.Strikethrough(ch) => {
+				sb.Append("<del>")
+				RenderInlinesTo(sb, ch, opts)
+				sb.Append("</del>")
+			}
+			.Link(ch, url, title) => {
+				let safeUrl = if opts.allowUnsafeUrls || IsSafeUrl(url) { url } else { "" }
+				sb.Append("<a href=\"")
+				sb.Append(EscapeHtml(safeUrl))
+				sb.AppendByte(b'"')
+				if title != "" {
+					sb.Append(" title=\"")
+					sb.Append(EscapeHtml(title))
+					sb.AppendByte(b'"')
+				}
+				sb.AppendByte(b'>')
+				RenderInlinesTo(sb, ch, opts)
+				sb.Append("</a>")
+			}
+			.Image(alt, url, title) => {
+				let safeUrl = if opts.allowUnsafeUrls || IsSafeUrl(url) { url } else { "" }
+				sb.Append("<img src=\"")
+				sb.Append(EscapeHtml(safeUrl))
+				sb.Append("\" alt=\"")
+				sb.Append(EscapeHtml(alt))
+				sb.AppendByte(b'"')
+				if title != "" {
+					sb.Append(" title=\"")
+					sb.Append(EscapeHtml(title))
+					sb.AppendByte(b'"')
+				}
+				if opts.xhtml {
+					sb.Append(" />")
+				} else {
+					sb.AppendByte(b'>')
+				}
+			}
+			.HardBreak => {
+				if opts.xhtml {
+					sb.Append("<br />\n")
+				} else {
+					sb.Append("<br>\n")
+				}
+			}
+			.SoftBreak => sb.AppendByte(b'\n')
+		}
+	}
+}
+
+fun IsTightList(items: List[ListItem]) -> Bool {
+	for item in items {
+		var nonListCount: I64 = 0
+		for b in item.blocks {
+			match b {
+				.ListBlock(_, _, _) => {}
+				.Paragraph(_) => {
+					nonListCount += 1
+					if nonListCount > 1 { return false }
+				}
+				_ => return false
+			}
+		}
+	}
+	true
+}
+
+fun CheckboxHtml(checked: Bool, xhtml: Bool) -> String {
+	if xhtml {
+		if checked {
+			"<input type=\"checkbox\" checked=\"checked\" disabled=\"disabled\" /> "
+		} else {
+			"<input type=\"checkbox\" disabled=\"disabled\" /> "
+		}
+	} else {
+		if checked {
+			"<input type=\"checkbox\" checked disabled> "
+		} else {
+			"<input type=\"checkbox\" disabled> "
+		}
+	}
+}
+
+fun RenderBlocksTo(sb: StringBuilder, blocks: List[Block], opts: RenderOptions) {
+	for blk in blocks {
+		match blk {
+			.Heading(level, slug, inlines) => {
+				let lvl = if level < 1 {
+					1
+				} else if level > 6 {
+					6
+				} else {
+					level
+				}
+				let tag = "h" + lvl.ToString()
+				sb.AppendByte(b'<')
+				sb.Append(tag)
+				if opts.headingIds && slug != "" {
+					sb.Append(" id=\"")
+					sb.Append(EscapeHtml(slug))
+					sb.AppendByte(b'"')
+				}
+				sb.AppendByte(b'>')
+				RenderInlinesTo(sb, inlines, opts)
+				sb.Append("</")
+				sb.Append(tag)
+				sb.Append(">\n")
+			}
+			.Paragraph(inlines) => {
+				sb.Append("<p>")
+				RenderInlinesTo(sb, inlines, opts)
+				sb.Append("</p>\n")
+			}
+			.CodeBlock(info, code) => {
+				let lang = FirstWord(info)
+				if lang != "" {
+					sb.Append("<pre><code class=\"language-")
+					sb.Append(EscapeHtml(lang))
+					sb.Append("\">")
+				} else {
+					sb.Append("<pre><code>")
+				}
+				sb.Append(EscapeHtml(code))
+				sb.Append("</code></pre>\n")
+			}
+			.BlockQuote(children) => {
+				sb.Append("<blockquote>\n")
+				RenderBlocksTo(sb, children, opts)
+				sb.Append("</blockquote>\n")
+			}
+			.ListBlock(ordered, startNum, items) => {
+				if ordered {
+					if startNum != 1 {
+						sb.Append("<ol start=\"")
+						sb.Append(startNum.ToString())
+						sb.Append("\">\n")
+					} else {
+						sb.Append("<ol>\n")
+					}
+				} else {
+					sb.Append("<ul>\n")
+				}
+				let tight = IsTightList(items)
+				for item in items {
+					sb.Append("<li>")
+					let prefix = match item.checked {
+						.Some(c) => CheckboxHtml(c, opts.xhtml)
+						.None => ""
+					}
+					if item.blocks.Len() == 0 {
+						if prefix != "" {
+							sb.Append(prefix.TrimRight())
+						}
+						sb.Append("</li>\n")
+					} else if tight {
+						var emittedPrefix = false
+						var bi: I64 = 0
+						for bi < item.blocks.Len() {
+							match item.blocks[bi] {
+								.Paragraph(inlines) => {
+									if !emittedPrefix && prefix != "" {
+										sb.Append(prefix)
+										emittedPrefix = true
+									}
+									RenderInlinesTo(sb, inlines, opts)
+									if bi + 1 < item.blocks.Len() {
+										sb.AppendByte(b'\n')
+									}
+								}
+								_ => {
+									if bi == 0 {
+										if prefix != "" {
+											sb.Append(prefix)
+											emittedPrefix = true
+										}
+										sb.AppendByte(b'\n')
+									}
+									RenderBlocksTo(sb, [item.blocks[bi]], opts)
+								}
+							}
+							bi += 1
+						}
+						sb.Append("</li>\n")
+					} else {
+						sb.AppendByte(b'\n')
+						var emittedPrefix = false
+						for subBlk in item.blocks {
+							if !emittedPrefix && prefix != "" {
+								match subBlk {
+									.Paragraph(inlines) => {
+										sb.Append("<p>")
+										sb.Append(prefix)
+										RenderInlinesTo(sb, inlines, opts)
+										sb.Append("</p>\n")
+										emittedPrefix = true
+										continue
+									}
+									_ => {
+										sb.Append(prefix)
+										sb.AppendByte(b'\n')
+										emittedPrefix = true
+									}
+								}
+							}
+							RenderBlocksTo(sb, [subBlk], opts)
+						}
+						sb.Append("</li>\n")
+					}
+				}
+				if ordered {
+					sb.Append("</ol>\n")
+				} else {
+					sb.Append("</ul>\n")
+				}
+			}
+			.Table(aligns, headers, rows) => {
+				sb.Append("<table>\n<thead>\n<tr>\n")
+				var col: I64 = 0
+				for col < headers.Len() {
+					let align = if col < aligns.Len() { aligns[col] } else { TableAlign.None }
+					sb.Append("<th")
+					sb.Append(AlignAttr(align))
+					sb.AppendByte(b'>')
+					RenderInlinesTo(sb, headers[col], opts)
+					sb.Append("</th>\n")
+					col += 1
+				}
+				sb.Append("</tr>\n</thead>\n")
+				if rows.Len() > 0 {
+					sb.Append("<tbody>\n")
+					for row in rows {
+						sb.Append("<tr>\n")
+						var rCol: I64 = 0
+						let numCols = if aligns.Len() > 0 { aligns.Len() } else { headers.Len() }
+						for rCol < numCols {
+							let align = if rCol < aligns.Len() { aligns[rCol] } else { TableAlign.None }
+							sb.Append("<td")
+							sb.Append(AlignAttr(align))
+							sb.AppendByte(b'>')
+							if rCol < row.Len() {
+								RenderInlinesTo(sb, row[rCol], opts)
+							}
+							sb.Append("</td>\n")
+							rCol += 1
+						}
+						sb.Append("</tr>\n")
+					}
+					sb.Append("</tbody>\n")
+				}
+				sb.Append("</table>\n")
+			}
+			.ThematicBreak => {
+				if opts.xhtml {
+					sb.Append("<hr />\n")
+				} else {
+					sb.Append("<hr>\n")
+				}
+			}
+		}
+	}
+}
+
+/// Renders a parsed `List[Block]` AST into safe HTML according to `opts`.
+pub fun RenderHtml(blocks: List[Block], opts: RenderOptions) -> String {
+	let sb = StringBuilder.New()
+	RenderBlocksTo(sb, blocks, opts)
+	sb.Build()
+}
+
+/// Parses `md` and renders it to safe HTML with default `RenderOptions` (XSS sanitization enabled).
+pub fun ToHtml(md: String) -> String {
+	RenderHtml(Parse(md), RenderOptions{})
+}
+
+// ============================================================================
+// TOC & Plain-Text Extraction Utilities
+// ============================================================================
+
+/// Extracts plain text from a list of `Inline` AST nodes.
+pub fun InlinePlainText(inlines: List[Inline]) -> String {
+	let sb = StringBuilder.New()
+	AppendInlinePlainText(sb, inlines)
+	sb.Build()
+}
+
+fun AppendInlinePlainText(sb: StringBuilder, inlines: List[Inline]) {
+	for node in inlines {
+		match node {
+			.Text(s) => sb.Append(s)
+			.CodeSpan(s) => sb.Append(s)
+			.Emphasis(ch) => AppendInlinePlainText(sb, ch)
+			.Strong(ch) => AppendInlinePlainText(sb, ch)
+			.Strikethrough(ch) => AppendInlinePlainText(sb, ch)
+			.Link(ch, _, _) => AppendInlinePlainText(sb, ch)
+			.Image(alt, _, _) => sb.Append(alt)
+			.HardBreak => sb.AppendByte(b'\n')
+			.SoftBreak => sb.AppendByte(b'\n')
+		}
+	}
+}
+
+fun CollectToc(blocks: List[Block], out: List[TocEntry]) {
+	for blk in blocks {
+		match blk {
+			.Heading(level, slug, inlines) => {
+				let title = InlinePlainText(inlines).Replace("\n", " ").Trim()
+				out.Push(TocEntry{ level: level; slug: slug; title: title })
+			}
+			.BlockQuote(children) => CollectToc(children, out)
+			.ListBlock(_, _, items) => {
+				for item in items {
+					CollectToc(item.blocks, out)
+				}
+			}
+			_ => {}
+		}
+	}
+}
+
+/// Extracts all headings in document order into a Table of Contents (`List[TocEntry]`).
+pub fun ExtractToc(blocks: List[Block]) -> List[TocEntry] {
+	let out: List[TocEntry] = []
+	CollectToc(blocks, out)
+	out
+}

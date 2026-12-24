@@ -1,0 +1,64 @@
+import std.strings
+
+/// Extracts human-readable plain text from a `List[Block]` AST, stripping all Markdown formatting.
+pub fun ToPlainText(blocks: List[Block]) -> String {
+	let parts: List[String] = []
+	for blk in blocks {
+		match blk {
+			.Heading(_, _, inlines) => {
+				let s = InlinePlainText(inlines).Trim()
+				if s != "" {
+					parts.Push(s)
+				}
+			}
+			.Paragraph(inlines) => {
+				let s = InlinePlainText(inlines).Trim()
+				if s != "" {
+					parts.Push(s)
+				}
+			}
+			.CodeBlock(_, code) => {
+				let s = code.TrimRight()
+				if s != "" {
+					parts.Push(s)
+				}
+			}
+			.BlockQuote(children) => {
+				let s = ToPlainText(children)
+				if s != "" {
+					parts.Push(s)
+				}
+			}
+			.ListBlock(_, _, items) => {
+				let itemParts: List[String] = []
+				for item in items {
+					let s = ToPlainText(item.blocks)
+					if s != "" {
+						itemParts.Push(s)
+					}
+				}
+				if itemParts.Len() > 0 {
+					parts.Push(String.Join(itemParts.AsSlice(), "\n"))
+				}
+			}
+			.Table(_, headers, rows) => {
+				let rowLines: List[String] = []
+				let hCells: List[String] = []
+				for h in headers {
+					hCells.Push(InlinePlainText(h).Trim())
+				}
+				rowLines.Push(String.Join(hCells.AsSlice(), "\t"))
+				for r in rows {
+					let rCells: List[String] = []
+					for c in r {
+						rCells.Push(InlinePlainText(c).Trim())
+					}
+					rowLines.Push(String.Join(rCells.AsSlice(), "\t"))
+				}
+				parts.Push(String.Join(rowLines.AsSlice(), "\n"))
+			}
+			.ThematicBreak => {}
+		}
+	}
+	String.Join(parts.AsSlice(), "\n\n")
+}

@@ -1,0 +1,7 @@
+import markdown
+
+pub fun Main() -> I64 {
+	let html = markdown.ToHtml("# Hello Lin\n\nSafe **Markdown** rendering.")
+	Println(html)
+	0
+}
