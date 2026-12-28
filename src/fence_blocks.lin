@@ -2,7 +2,7 @@ import std.strings
 
 @NoGC
 fun IsAsciiPunct(b: U8) -> Bool {
-	b >= b'!' && b <= b'/' || b >= b':' && b <= b'@' || b >= b'[' && b <= b'`' || b >= b'{' && b <= b'~'
+	(b >= b'!' && b <= b'/') || (b >= b':' && b <= b'@') || (b >= b'[' && b <= b'`') || (b >= b'{' && b <= b'~')
 }
 
 @NoGC
@@ -15,7 +15,9 @@ fun IsBlankLine(s: String) -> Bool {
 	var i = 0
 	for i < s.Len() {
 		let b = s.ByteAt(i)
-		if b != b' ' && b != b'\t' { return false }
+		if b != b' ' && b != b'\t' {
+			return false
+		}
 		i += 1
 	}
 	true
@@ -61,7 +63,9 @@ fun NormalizeInput(md: String) -> String {
 		}
 		scan += 1
 	}
-	if clean { return md }
+	if clean {
+		return md
+	}
 	let sb = StringBuilder.WithCapacity(n)
 	var i = 0
 	var chunkStart = 0
@@ -98,7 +102,9 @@ fun NormalizeInput(md: String) -> String {
 
 fun SplitLines(s: String) -> List[String] {
 	let out: List[String] = []
-	if s.Len() == 0 { return out }
+	if s.Len() == 0 {
+		return out
+	}
 	var start = 0
 	var i = 0
 	let n = s.Len()
@@ -137,7 +143,9 @@ fun CountIndent(line: String) -> struct(I64, I64) {
 
 /// Strips up to `maxCols` leading whitespace columns, expanding partial tabs into remaining spaces.
 fun StripColumns(line: String, maxCols: I64) -> String {
-	if maxCols <= 0 { return line }
+	if maxCols <= 0 {
+		return line
+	}
 	var cols: I64 = 0
 	var i: I64 = 0
 	for i < line.Len() && cols < maxCols {
@@ -170,7 +178,9 @@ fun UnescapeBackslash(s: String) -> String {
 		}
 		scan += 1
 	}
-	if !needsUnescape { return s }
+	if !needsUnescape {
+		return s
+	}
 	let sb = StringBuilder.WithCapacity(s.Len())
 	var i = 0
 	for i < s.Len() {
@@ -218,15 +228,21 @@ fun NormalizeRefLabel(raw: String) -> String {
 /// Parses ATX heading (`#`..`######`), returning `?(level, rawContent)`.
 fun TryParseAtxHeading(line: String) -> ?struct(I64, String) {
 	let ind = CountIndent(line)
-	if ind.0 >= 4 { return .None }
+	if ind.0 >= 4 {
+		return .None
+	}
 	var i = ind.1
 	var level: I64 = 0
 	for i < line.Len() && line.ByteAt(i) == b'#' {
 		level += 1
 		i += 1
 	}
-	if level < 1 || level > 6 { return .None }
-	if i < line.Len() && !IsSpaceOrTab(line.ByteAt(i)) { return .None }
+	if level < 1 || level > 6 {
+		return .None
+	}
+	if i < line.Len() && !IsSpaceOrTab(line.ByteAt(i)) {
+		return .None
+	}
 	var content = TrimSpacesTabs(line[i..line.Len()])
 	// Strip optional closing `#` sequence if preceded by space/tab or starting at index 0
 	var end = content.Len()
@@ -246,34 +262,42 @@ fun TryParseAtxHeading(line: String) -> ?struct(I64, String) {
 /// Parses Setext heading underline (`===` -> 1, `---` -> 2) when a paragraph is open.
 fun TryParseSetextUnderline(line: String) -> ?I64 {
 	let ind = CountIndent(line)
-	if ind.0 >= 4 || ind.1 >= line.Len() { return .None }
+	if ind.0 >= 4 || ind.1 >= line.Len() {
+		return .None
+	}
 	let ch = line.ByteAt(ind.1)
-	if ch != b'=' && ch != b'-' { return .None }
+	if ch != b'=' && ch != b'-' {
+		return .None
+	}
 	var i = ind.1
 	var count: I64 = 0
 	for i < line.Len() && line.ByteAt(i) == ch {
 		count += 1
 		i += 1
 	}
-	if count == 0 { return .None }
+	if count == 0 {
+		return .None
+	}
 	for i < line.Len() {
-		if !IsSpaceOrTab(line.ByteAt(i)) { return .None }
+		if !IsSpaceOrTab(line.ByteAt(i)) {
+			return .None
+		}
 		i += 1
 	}
-	if ch == b'=' {
-		.Some(1)
-	} else {
-		.Some(2)
-	}
+	if ch == b'=' { .Some(1) } else { .Some(2) }
 }
 
 /// Checks if `line` is a CommonMark thematic break (`---`, `***`, `___`).
 @NoGC
 fun IsThematicBreak(line: String) -> Bool {
 	let ind = CountIndent(line)
-	if ind.0 >= 4 || ind.1 >= line.Len() { return false }
+	if ind.0 >= 4 || ind.1 >= line.Len() {
+		return false
+	}
 	let ch = line.ByteAt(ind.1)
-	if ch != b'-' && ch != b'*' && ch != b'_' { return false }
+	if ch != b'-' && ch != b'*' && ch != b'_' {
+		return false
+	}
 	var i = ind.1
 	var count: I64 = 0
 	for i < line.Len() {
@@ -297,22 +321,30 @@ struct FenceOpen {
 
 fun TryParseFenceOpen(line: String) -> ?FenceOpen {
 	let ind = CountIndent(line)
-	if ind.0 >= 4 || ind.1 >= line.Len() { return .None }
+	if ind.0 >= 4 || ind.1 >= line.Len() {
+		return .None
+	}
 	let ch = line.ByteAt(ind.1)
-	if ch != b'`' && ch != b'~' { return .None }
+	if ch != b'`' && ch != b'~' {
+		return .None
+	}
 	var i = ind.1
 	var count: I64 = 0
 	for i < line.Len() && line.ByteAt(i) == ch {
 		count += 1
 		i += 1
 	}
-	if count < 3 { return .None }
+	if count < 3 {
+		return .None
+	}
 	let rawInfo = line[i..line.Len()]
 	if ch == b'`' {
 		// Backtick fence info string cannot contain backticks
 		var k = 0
 		for k < rawInfo.Len() {
-			if rawInfo.ByteAt(k) == b'`' { return .None }
+			if rawInfo.ByteAt(k) == b'`' {
+				return .None
+			}
 			k += 1
 		}
 	}
@@ -327,17 +359,25 @@ fun TryParseFenceOpen(line: String) -> ?FenceOpen {
 
 fun IsFenceClose(line: String, ch: U8, minLen: I64) -> Bool {
 	let ind = CountIndent(line)
-	if ind.0 >= 4 || ind.1 >= line.Len() { return false }
-	if line.ByteAt(ind.1) != ch { return false }
+	if ind.0 >= 4 || ind.1 >= line.Len() {
+		return false
+	}
+	if line.ByteAt(ind.1) != ch {
+		return false
+	}
 	var i = ind.1
 	var count: I64 = 0
 	for i < line.Len() && line.ByteAt(i) == ch {
 		count += 1
 		i += 1
 	}
-	if count < minLen { return false }
+	if count < minLen {
+		return false
+	}
 	for i < line.Len() {
-		if !IsSpaceOrTab(line.ByteAt(i)) { return false }
+		if !IsSpaceOrTab(line.ByteAt(i)) {
+			return false
+		}
 		i += 1
 	}
 	true
@@ -346,12 +386,20 @@ fun IsFenceClose(line: String, ch: U8, minLen: I64) -> Bool {
 /// Checks if `line` starts with a `>` blockquote marker (with 0..3 leading spaces), returning stripped inner line.
 fun TryStripBlockQuote(line: String) -> ?String {
 	let ind = CountIndent(line)
-	if ind.0 >= 4 || ind.1 >= line.Len() { return .None }
-	if line.ByteAt(ind.1) != b'>' { return .None }
+	if ind.0 >= 4 || ind.1 >= line.Len() {
+		return .None
+	}
+	if line.ByteAt(ind.1) != b'>' {
+		return .None
+	}
 	let afterGtIdx = ind.1 + 1
-	if afterGtIdx >= line.Len() { return .Some("") }
+	if afterGtIdx >= line.Len() {
+		return .Some("")
+	}
 	let nextB = line.ByteAt(afterGtIdx)
-	if nextB == b' ' { return .Some(line[afterGtIdx + 1..line.Len()]) }
+	if nextB == b' ' {
+		return .Some(line[afterGtIdx + 1..line.Len()])
+	}
 	if nextB == b'\t' {
 		// '>' is at column `ind.0`, so after '>' column is `ind.0 + 1`.
 		// Tab expands to next multiple of 4, and optional 1 space consumes 1 column.
@@ -373,9 +421,13 @@ struct ListMarker {
 }
 
 fun TryParseListMarker(line: String) -> ?ListMarker {
-	if IsThematicBreak(line) { return .None }
+	if IsThematicBreak(line) {
+		return .None
+	}
 	let ind = CountIndent(line)
-	if ind.0 >= 4 || ind.1 >= line.Len() { return .None }
+	if ind.0 >= 4 || ind.1 >= line.Len() {
+		return .None
+	}
 	var i = ind.1
 	let b0 = line.ByteAt(i)
 
@@ -392,14 +444,20 @@ fun TryParseListMarker(line: String) -> ?ListMarker {
 		var digits: I64 = 0
 		var num: I64 = 0
 		for i < line.Len() && line.ByteAt(i) >= b'0' && line.ByteAt(i) <= b'9' {
-			if digits >= 9 { return .None }
+			if digits >= 9 {
+				return .None
+			}
 			num = num * 10 + (line.ByteAt(i) - b'0') as I64
 			digits += 1
 			i += 1
 		}
-		if i >= line.Len() { return .None }
+		if i >= line.Len() {
+			return .None
+		}
 		let d = line.ByteAt(i)
-		if d != b'.' && d != b')' { return .None }
+		if d != b'.' && d != b')' {
+			return .None
+		}
 		delim = d
 		startNum = num
 		i += 1
@@ -419,7 +477,9 @@ fun TryParseListMarker(line: String) -> ?ListMarker {
 			isEmptyFirstLine: true
 		})
 	}
-	if !IsSpaceOrTab(line.ByteAt(i)) { return .None }
+	if !IsSpaceOrTab(line.ByteAt(i)) {
+		return .None
+	}
 
 	// Measure whitespace columns after marker starting from column `baseCols`
 	let tail = line[i..line.Len()]

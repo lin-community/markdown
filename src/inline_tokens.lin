@@ -2,9 +2,13 @@ import std.strings
 
 /// Parses `(url "title")` immediately starting at `(` at `parenPos`.
 fun TryParseInlineLinkParens(src: String, parenPos: I64) -> ?struct(String, String, I64) {
-	if parenPos >= src.Len() || src.ByteAt(parenPos) != b'(' { return .None }
+	if parenPos >= src.Len() || src.ByteAt(parenPos) != b'(' {
+		return .None
+	}
 	var i = SkipWsSingleNewline(src, parenPos + 1).0
-	if i < src.Len() && src.ByteAt(i) == b')' { return .Some(.("", "", i + 1)) }
+	if i < src.Len() && src.ByteAt(i) == b')' {
+		return .Some(.("", "", i + 1))
+	}
 
 	var dest = ""
 	if i < src.Len() && src.ByteAt(i) == b'<' && i + 1 < src.Len() && src.ByteAt(i + 1) == b'>' {
@@ -25,7 +29,9 @@ fun TryParseInlineLinkParens(src: String, parenPos: I64) -> ?struct(String, Stri
 	if afterWs < src.Len() && src.ByteAt(afterWs) == b')' {
 		return .Some(.(dest, "", afterWs + 1))
 	}
-	if !ws.1 { return .None }
+	if !ws.1 {
+		return .None
+	}
 	let titleRes = match ParseOptionalTitle(src, afterWs) {
 		.None => return .None
 		.Some(t) => t
@@ -39,7 +45,9 @@ fun TryParseInlineLinkParens(src: String, parenPos: I64) -> ?struct(String, Stri
 
 /// Parses a reference label `[label]` or `[]` at `bracketPos`, returning `?(rawLabel, endPos)`.
 fun TryParseRefBracket(src: String, bracketPos: I64) -> ?struct(String, I64) {
-	if bracketPos >= src.Len() || src.ByteAt(bracketPos) != b'[' { return .None }
+	if bracketPos >= src.Len() || src.ByteAt(bracketPos) != b'[' {
+		return .None
+	}
 	var i = bracketPos + 1
 	let start = i
 	for i < src.Len() && i - start <= 999 {
@@ -48,8 +56,12 @@ fun TryParseRefBracket(src: String, bracketPos: I64) -> ?struct(String, I64) {
 			i += 2
 			continue
 		}
-		if b == b'[' { return .None }
-		if b == b']' { return .Some(.(src[start..i], i + 1)) }
+		if b == b'[' {
+			return .None
+		}
+		if b == b']' {
+			return .Some(.(src[start..i], i + 1))
+		}
 		i += 1
 	}
 	.None
@@ -59,9 +71,15 @@ fun ContainsLink(inlines: List[Inline]) -> Bool {
 	for item in inlines {
 		match item {
 			.Link(_, _, _) => return true
-			.Emphasis(ch) => if ContainsLink(ch) { return true }
-			.Strong(ch) => if ContainsLink(ch) { return true }
-			.Strikethrough(ch) => if ContainsLink(ch) { return true }
+			.Emphasis(ch) => if ContainsLink(ch) {
+				return true
+			}
+			.Strong(ch) => if ContainsLink(ch) {
+				return true
+			}
+			.Strikethrough(ch) => if ContainsLink(ch) {
+				return true
+			}
 			_ => {}
 		}
 	}
@@ -206,7 +224,7 @@ fun ResolveDelimiters(initialTokens: List[InlineToken]) -> ResolvedInlines {
 							if cnt != 2 || cCnt != 2 {
 								eligible = false
 							}
-						} else if canO && canC || cOpen && cClose {
+						} else if (canO && canC) || (cOpen && cClose) {
 							if (orig + cOrig) % 3 == 0 && !(orig % 3 == 0 && cOrig % 3 == 0) {
 								eligible = false
 							}
@@ -241,7 +259,9 @@ fun ResolveDelimiters(initialTokens: List[InlineToken]) -> ResolvedInlines {
 
 		let innerRes = TokensToInlines(tokens, foundOpener + 1, closerIdx)
 		let nodeDepth = innerRes.depth + 1
-		if nodeDepth > MAX_INLINE_DEPTH { break }
+		if nodeDepth > MAX_INLINE_DEPTH {
+			break
+		}
 		let innerNodes = innerRes.nodes
 		let wrapped = if cCh == b'~' {
 			Inline.Strikethrough(innerNodes)

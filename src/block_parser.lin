@@ -84,10 +84,13 @@ fun ParseRawBlocks(lines: List[String], defs: Map[String, LinkDef], depth: I64) 
 					if let .Some(nextInner) = TryStripBlockQuote(lines[i]) {
 						innerLines.Push(nextInner)
 						i += 1
-					} else if !IsBlankLine(lines[i]) && !IsBlankLine(innerLines[innerLines.Len() - 1]) && !CanInterruptParagraph(lines, i) {
+					} else if !IsBlankLine(lines[i]) &&
+							!IsBlankLine(innerLines[innerLines.Len() - 1]) &&
+							!CanInterruptParagraph(lines, i) {
 						// Lazy continuation line when previous inner line was plain text
 						let prevInner = innerLines[innerLines.Len() - 1]
-						let prevIsSpecial = IsThematicBreak(prevInner) || TryParseAtxHeading(prevInner) != .None || TryParseFenceOpen(prevInner) != .None
+						let prevIsSpecial = IsThematicBreak(prevInner) || TryParseAtxHeading(prevInner) != .None ||
+							TryParseFenceOpen(prevInner) != .None
 						if !prevIsSpecial {
 							innerLines.Push(lines[i])
 							i += 1
@@ -116,8 +119,12 @@ fun ParseRawBlocks(lines: List[String], defs: Map[String, LinkDef], depth: I64) 
 			let rows: List[List[String]] = []
 			for i < n {
 				let rLine = lines[i]
-				if CanInterruptTableBody(rLine) { break }
-				if CountIndent(rLine).0 >= 4 { break }
+				if CanInterruptTableBody(rLine) {
+					break
+				}
+				if CountIndent(rLine).0 >= 4 {
+					break
+				}
 				let rawRow = SplitTableCells(rLine)
 				let normRow: List[String] = []
 				var c: I64 = 0
@@ -149,7 +156,9 @@ fun ParseRawBlocks(lines: List[String], defs: Map[String, LinkDef], depth: I64) 
 						.None => break
 						.Some(m) => m
 					}
-					if curMarker.ordered != listOrdered || curMarker.delim != listDelim { break }
+					if curMarker.ordered != listOrdered || curMarker.delim != listDelim {
+						break
+					}
 
 					let itemLines: List[String] = [curMarker.firstLine]
 					let contentIndent = curMarker.contentIndent
@@ -191,7 +200,9 @@ fun ParseRawBlocks(lines: List[String], defs: Map[String, LinkDef], depth: I64) 
 							i += 1
 						} else {
 							// Check if unindented line starts a sibling item or interrupting block
-							if CanInterruptParagraph(lines, i) || TryParseListMarker(sub) != .None { break }
+							if CanInterruptParagraph(lines, i) || TryParseListMarker(sub) != .None {
+								break
+							}
 							// Lazy paragraph continuation inside list item (only if previous line was non-blank)
 							if itemLines.Len() > 0 && !IsBlankLine(itemLines[itemLines.Len() - 1]) {
 								itemLines.Push(TrimLeftSpacesTabs(sub))
@@ -246,13 +257,17 @@ fun ParseRawBlocks(lines: List[String], defs: Map[String, LinkDef], depth: I64) 
 		var setextLevel: I64 = 0
 		for i < n {
 			let nextLine = lines[i]
-			if IsBlankLine(nextLine) { break }
+			if IsBlankLine(nextLine) {
+				break
+			}
 			if let .Some(lvl) = TryParseSetextUnderline(nextLine) {
 				setextLevel = lvl
 				i += 1
 				break
 			}
-			if CanInterruptParagraph(lines, i) { break }
+			if CanInterruptParagraph(lines, i) {
+				break
+			}
 			paraLines.Push(TrimLeftSpacesTabs(nextLine))
 			i += 1
 		}
@@ -308,18 +323,25 @@ struct CharClass {
 @NoGC
 fun DecodeUtf8Forward(s: String, pos: I64) -> struct(I64, I64) {
 	let b0 = s.ByteAt(pos)
-	if b0 < 0x80 as U8 { return .(b0 as I64, 1) }
+	if b0 < 0x80 as U8 {
+		return .(b0 as I64, 1)
+	}
 	let n = s.Len()
 	if b0 >= 0xC2 as U8 && b0 <= 0xDF as U8 && pos + 1 < n {
-		let cp = (b0 & 0x1F as U8) as I64 << 6 | (s.ByteAt(pos + 1) & 0x3F as U8) as I64
+		let cp = (((b0 & (0x1F as U8)) as I64) << 6) | ((s.ByteAt(pos + 1) & (0x3F as U8)) as I64)
 		return .(cp, 2)
 	}
 	if b0 >= 0xE0 as U8 && b0 <= 0xEF as U8 && pos + 2 < n {
-		let cp = (b0 & 0x0F as U8) as I64 << 12 | (s.ByteAt(pos + 1) & 0x3F as U8) as I64 << 6 | (s.ByteAt(pos + 2) & 0x3F as U8) as I64
+		let cp = (((b0 & (0x0F as U8)) as I64) << 12) |
+			(((s.ByteAt(pos + 1) & (0x3F as U8)) as I64) << 6) |
+			((s.ByteAt(pos + 2) & (0x3F as U8)) as I64)
 		return .(cp, 3)
 	}
 	if b0 >= 0xF0 as U8 && b0 <= 0xF4 as U8 && pos + 3 < n {
-		let cp = (b0 & 0x07 as U8) as I64 << 18 | (s.ByteAt(pos + 1) & 0x3F as U8) as I64 << 12 | (s.ByteAt(pos + 2) & 0x3F as U8) as I64 << 6 | (s.ByteAt(pos + 3) & 0x3F as U8) as I64
+		let cp = (((b0 & (0x07 as U8)) as I64) << 18) |
+			(((s.ByteAt(pos + 1) & (0x3F as U8)) as I64) << 12) |
+			(((s.ByteAt(pos + 2) & (0x3F as U8)) as I64) << 6) |
+			((s.ByteAt(pos + 3) & (0x3F as U8)) as I64)
 		return .(cp, 4)
 	}
 	.(0xFFFD, 1)
@@ -329,7 +351,7 @@ fun DecodeUtf8Forward(s: String, pos: I64) -> struct(I64, I64) {
 fun DecodeUtf8Backward(s: String, endPos: I64) -> I64 {
 	var start = endPos - 1
 	var steps = 0
-	for start > 0 && steps < 3 && s.ByteAt(start) & 0xC0 as U8 == 0x80 as U8 {
+	for start > 0 && steps < 3 && (s.ByteAt(start) & (0xC0 as U8)) == 0x80 as U8 {
 		start -= 1
 		steps += 1
 	}
@@ -344,21 +366,32 @@ fun ClassifyCodepoint(cp: I64) -> CharClass {
 		let pt = IsAsciiPunct(b)
 		return CharClass{ isSpace: sp; isPunct: pt }
 	}
-	let uniSpace = cp == 0x00A0 || cp == 0x1680 || cp >= 0x2000 && cp <= 0x200A || cp == 0x202F || cp == 0x205F || cp == 0x3000
-	if uniSpace { return CharClass{ isSpace: true; isPunct: false } }
-	let uniPunct = cp >= 0x00A1 && cp <= 0x00BF || cp >= 0x2010 && cp <= 0x2027 || cp >= 0x2030 && cp <= 0x205E || cp >= 0x3001 && cp <= 0x303F || cp >= 0xFE10 && cp <= 0xFE6F || cp >= 0xFF01 && cp <= 0xFF0F || cp >= 0xFF1A && cp <= 0xFF20 || cp >= 0xFF3B && cp <= 0xFF40 || cp >= 0xFF5B && cp <= 0xFF65
+	let uniSpace = cp == 0x00A0 || cp == 0x1680 || (cp >= 0x2000 && cp <= 0x200A) || cp == 0x202F ||
+		cp == 0x205F || cp == 0x3000
+	if uniSpace {
+		return CharClass{ isSpace: true; isPunct: false }
+	}
+	let uniPunct = (cp >= 0x00A1 && cp <= 0x00BF) || (cp >= 0x2010 && cp <= 0x2027) ||
+		(cp >= 0x2030 && cp <= 0x205E) || (cp >= 0x3001 && cp <= 0x303F) ||
+		(cp >= 0xFE10 && cp <= 0xFE6F) || (cp >= 0xFF01 && cp <= 0xFF0F) ||
+		(cp >= 0xFF1A && cp <= 0xFF20) || (cp >= 0xFF3B && cp <= 0xFF40) ||
+		(cp >= 0xFF5B && cp <= 0xFF65)
 	CharClass{ isSpace: false; isPunct: uniPunct }
 }
 
 @NoGC
 fun ClassifyBefore(s: String, pos: I64) -> CharClass {
-	if pos <= 0 { return CharClass{ isSpace: true; isPunct: false } }
+	if pos <= 0 {
+		return CharClass{ isSpace: true; isPunct: false }
+	}
 	ClassifyCodepoint(DecodeUtf8Backward(s, pos))
 }
 
 @NoGC
 fun ClassifyAfter(s: String, endPos: I64) -> CharClass {
-	if endPos >= s.Len() { return CharClass{ isSpace: true; isPunct: false } }
+	if endPos >= s.Len() {
+		return CharClass{ isSpace: true; isPunct: false }
+	}
 	ClassifyCodepoint(DecodeUtf8Forward(s, endPos).0)
 }
 
@@ -374,7 +407,9 @@ fun NormalizeCodeSpan(raw: String) -> String {
 	}
 	if !hasNewline {
 		let rn = raw.Len()
-		if rn < 2 || raw.ByteAt(0) != b' ' || raw.ByteAt(rn - 1) != b' ' { return raw }
+		if rn < 2 || raw.ByteAt(0) != b' ' || raw.ByteAt(rn - 1) != b' ' {
+			return raw
+		}
 		var allSpaces = true
 		var k: I64 = 0
 		for k < rn {
@@ -384,7 +419,9 @@ fun NormalizeCodeSpan(raw: String) -> String {
 			}
 			k += 1
 		}
-		if allSpaces { return raw }
+		if allSpaces {
+			return raw
+		}
 		return raw[1..rn - 1]
 	}
 	let sb = StringBuilder.WithCapacity(raw.Len())
@@ -422,7 +459,9 @@ fun FindClosingBackticks(src: String, startPos: I64, tickLen: I64) -> I64 {
 				run += 1
 				i += 1
 			}
-			if run == tickLen { return runStart }
+			if run == tickLen {
+				return runStart
+			}
 		} else {
 			i += 1
 		}
@@ -431,7 +470,9 @@ fun FindClosingBackticks(src: String, startPos: I64, tickLen: I64) -> I64 {
 }
 
 fun TryParseAutolink(src: String, pos: I64) -> ?struct(Inline, I64) {
-	if pos >= src.Len() || src.ByteAt(pos) != b'<' { return .None }
+	if pos >= src.Len() || src.ByteAt(pos) != b'<' {
+		return .None
+	}
 	var closeIdx = -1
 	var i = pos + 1
 	for i < src.Len() {
@@ -440,10 +481,14 @@ fun TryParseAutolink(src: String, pos: I64) -> ?struct(Inline, I64) {
 			closeIdx = i
 			break
 		}
-		if b <= 0x20 as U8 || b == b'<' || b == 0x7F as U8 { return .None }
+		if b <= 0x20 as U8 || b == b'<' || b == 0x7F as U8 {
+			return .None
+		}
 		i += 1
 	}
-	if closeIdx <= pos + 1 { return .None }
+	if closeIdx <= pos + 1 {
+		return .None
+	}
 	let inner = src[pos + 1..closeIdx]
 
 	// 1. Absolute URI autolink: scheme (`[A-Za-z][A-Za-z0-9+.-]{1,31}`) + `:` + rest
@@ -477,7 +522,9 @@ fun TryParseAutolink(src: String, pos: I64) -> ?struct(Inline, I64) {
 	k = 0
 	for k < inner.Len() {
 		if inner.ByteAt(k) == b'@' {
-			if atIdx >= 0 { return .None }
+			if atIdx >= 0 {
+				return .None
+			}
 			atIdx = k
 		}
 		k += 1
@@ -487,7 +534,10 @@ fun TryParseAutolink(src: String, pos: I64) -> ?struct(Inline, I64) {
 		var ei = 0
 		for ei < atIdx {
 			let eb = inner.ByteAt(ei)
-			let ok = eb.IsAsciiAlnum() || eb == b'.' || eb == b'!' || eb == b'#' || eb == b'$' || eb == b'%' || eb == b'&' || eb == b'\'' || eb == b'*' || eb == b'+' || eb == b'/' || eb == b'=' || eb == b'?' || eb == b'^' || eb == b'_' || eb == b'`' || eb == b'{' || eb == b'|' || eb == b'}' || eb == b'~' || eb == b'-'
+			let ok = eb.IsAsciiAlnum() || eb == b'.' || eb == b'!' || eb == b'#' || eb == b'$' ||
+				eb == b'%' || eb == b'&' || eb == b'\'' || eb == b'*' || eb == b'+' || eb == b'/' ||
+				eb == b'=' || eb == b'?' || eb == b'^' || eb == b'_' || eb == b'`' || eb == b'{' ||
+				eb == b'|' || eb == b'}' || eb == b'~' || eb == b'-'
 			if !ok {
 				validEmail = false
 				break
@@ -503,7 +553,9 @@ fun TryParseAutolink(src: String, pos: I64) -> ?struct(Inline, I64) {
 			}
 			di += 1
 		}
-		if validEmail && inner.ByteAt(atIdx + 1) != b'.' && inner.ByteAt(inner.Len() - 1) != b'.' && inner.ByteAt(atIdx + 1) != b'-' && inner.ByteAt(inner.Len() - 1) != b'-' {
+		if validEmail && inner.ByteAt(atIdx + 1) != b'.' &&
+				inner.ByteAt(inner.Len() - 1) != b'.' && inner.ByteAt(atIdx + 1) != b'-' &&
+				inner.ByteAt(inner.Len() - 1) != b'-' {
 			return .Some(.(Inline.Link([Inline.Text(inner)], "mailto:" + inner, ""), closeIdx + 1))
 		}
 	}

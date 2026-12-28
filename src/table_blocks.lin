@@ -59,13 +59,21 @@ fun SplitTableCells(line: String) -> List[String] {
 
 fun TryParseTableDelimiterRow(line: String) -> ?List[TableAlign] {
 	let ind = CountIndent(line)
-	if ind.0 >= 4 { return .None }
-	if !HasUnescapedPipe(line) { return .None }
+	if ind.0 >= 4 {
+		return .None
+	}
+	if !HasUnescapedPipe(line) {
+		return .None
+	}
 	let rawCells = SplitTableCells(line)
-	if rawCells.Len() == 0 { return .None }
+	if rawCells.Len() == 0 {
+		return .None
+	}
 	let aligns: List[TableAlign] = []
 	for cell in rawCells {
-		if cell.Len() == 0 { return .None }
+		if cell.Len() == 0 {
+			return .None
+		}
 		var start = 0
 		var end = cell.Len()
 		var leftColon = false
@@ -78,10 +86,14 @@ fun TryParseTableDelimiterRow(line: String) -> ?List[TableAlign] {
 			rightColon = true
 			end -= 1
 		}
-		if end <= start { return .None }
+		if end <= start {
+			return .None
+		}
 		var k = start
 		for k < end {
-			if cell.ByteAt(k) != b'-' { return .None }
+			if cell.ByteAt(k) != b'-' {
+				return .None
+			}
 			k += 1
 		}
 		if leftColon && rightColon {
@@ -98,12 +110,20 @@ fun TryParseTableDelimiterRow(line: String) -> ?List[TableAlign] {
 }
 
 fun IsValidTableStart(lines: List[String], idx: I64) -> Bool {
-	if idx + 1 >= lines.Len() { return false }
+	if idx + 1 >= lines.Len() {
+		return false
+	}
 	let hdrLine = lines[idx]
-	if IsBlankLine(hdrLine) { return false }
+	if IsBlankLine(hdrLine) {
+		return false
+	}
 	let hdrInd = CountIndent(hdrLine)
-	if hdrInd.0 >= 4 { return false }
-	if !HasUnescapedPipe(hdrLine) { return false }
+	if hdrInd.0 >= 4 {
+		return false
+	}
+	if !HasUnescapedPipe(hdrLine) {
+		return false
+	}
 	if let .Some(_) = TryParseAtxHeading(hdrLine) {
 		return false
 	}
@@ -113,7 +133,9 @@ fun IsValidTableStart(lines: List[String], idx: I64) -> Bool {
 	if let .Some(_) = TryStripBlockQuote(hdrLine) {
 		return false
 	}
-	if IsThematicBreak(hdrLine) { return false }
+	if IsThematicBreak(hdrLine) {
+		return false
+	}
 	match TryParseTableDelimiterRow(lines[idx + 1]) {
 		.None => false
 		.Some(aligns) => {
@@ -129,17 +151,23 @@ fun IsValidTableStart(lines: List[String], idx: I64) -> Bool {
 
 /// Parses `(destination, title, endPos)` starting after `(` for inline links or after `:` for ref defs.
 fun ParseDestination(src: String, pos: I64) -> ?struct(String, I64) {
-	if pos >= src.Len() { return .None }
+	if pos >= src.Len() {
+		return .None
+	}
 	if src.ByteAt(pos) == b'<' {
 		var i = pos + 1
 		for i < src.Len() {
 			let b = src.ByteAt(i)
-			if b == b'\n' || b == b'\r' { return .None }
+			if b == b'\n' || b == b'\r' {
+				return .None
+			}
 			if b == b'\\' && i + 1 < src.Len() {
 				i += 2
 				continue
 			}
-			if b == b'<' { return .None }
+			if b == b'<' {
+				return .None
+			}
 			if b == b'>' {
 				let dest = UnescapeBackslash(src[pos + 1..i])
 				return .Some(.(dest, i + 1))
@@ -153,32 +181,44 @@ fun ParseDestination(src: String, pos: I64) -> ?struct(String, I64) {
 	var parenDepth: I64 = 0
 	for i < src.Len() {
 		let b = src.ByteAt(i)
-		if b <= 0x20 as U8 || b == 0x7F as U8 { break }
+		if b <= 0x20 as U8 || b == 0x7F as U8 {
+			break
+		}
 		if b == b'\\' && i + 1 < src.Len() && IsAsciiPunct(src.ByteAt(i + 1)) {
 			i += 2
 			continue
 		}
 		if b == b'(' {
 			parenDepth += 1
-			if parenDepth > 32 { return .None }
+			if parenDepth > 32 {
+				return .None
+			}
 			i += 1
 		} else if b == b')' {
-			if parenDepth == 0 { break }
+			if parenDepth == 0 {
+				break
+			}
 			parenDepth -= 1
 			i += 1
 		} else {
 			i += 1
 		}
 	}
-	if parenDepth != 0 || i == pos { return .None }
+	if parenDepth != 0 || i == pos {
+		return .None
+	}
 	let dest = UnescapeBackslash(src[pos..i])
 	.Some(.(dest, i))
 }
 
 fun ParseOptionalTitle(src: String, pos: I64) -> ?struct(String, I64) {
-	if pos >= src.Len() { return .None }
+	if pos >= src.Len() {
+		return .None
+	}
 	let openCh = src.ByteAt(pos)
-	if openCh != b'"' && openCh != b'\'' && openCh != b'(' { return .None }
+	if openCh != b'"' && openCh != b'\'' && openCh != b'(' {
+		return .None
+	}
 	let closeCh: U8 = if openCh == b'(' { b')' } else { openCh }
 	var i = pos + 1
 	for i < src.Len() {
@@ -187,7 +227,9 @@ fun ParseOptionalTitle(src: String, pos: I64) -> ?struct(String, I64) {
 			i += 2
 			continue
 		}
-		if openCh == b'(' && b == b'(' { return .None }
+		if openCh == b'(' && b == b'(' {
+			return .None
+		}
 		if b == closeCh {
 			let title = UnescapeBackslash(src[pos + 1..i])
 			return .Some(.(title, i + 1))
@@ -200,7 +242,9 @@ fun ParseOptionalTitle(src: String, pos: I64) -> ?struct(String, I64) {
 fun FindLineIndexForEndOffset(lineEnds: List[I64], offset: I64) -> I64 {
 	var k = 0
 	for k < lineEnds.Len() {
-		if lineEnds[k] == offset { return k }
+		if lineEnds[k] == offset {
+			return k
+		}
 		k += 1
 	}
 	-1
@@ -229,7 +273,9 @@ fun SkipWsSingleNewline(src: String, pos: I64) -> struct(I64, Bool) {
 
 /// Attempts to parse a link reference definition `[label]: url "title"` starting at `lines[idx]`.
 fun TryParseLinkDef(lines: List[String], idx: I64) -> ?struct(String, LinkDef, I64) {
-	if idx >= lines.Len() || IsBlankLine(lines[idx]) { return .None }
+	if idx >= lines.Len() || IsBlankLine(lines[idx]) {
+		return .None
+	}
 	let ind = CountIndent(lines[idx])
 	if ind.0 >= 4 || ind.1 >= lines[idx].Len() || lines[idx].ByteAt(ind.1) != b'[' {
 		return .None
@@ -239,7 +285,11 @@ fun TryParseLinkDef(lines: List[String], idx: I64) -> ?struct(String, LinkDef, I
 	let sb = StringBuilder.New()
 	let lineEnds: List[I64] = []
 	var k = idx
-	let limit = if idx + 8 < lines.Len() { idx + 8 } else { lines.Len() }
+	let limit = if idx + 8 < lines.Len() {
+		idx + 8
+	} else {
+		lines.Len()
+	}
 	for k < limit && !IsBlankLine(lines[k]) {
 		if k > idx {
 			sb.AppendByte(b'\n')
@@ -259,7 +309,9 @@ fun TryParseLinkDef(lines: List[String], idx: I64) -> ?struct(String, LinkDef, I
 			i += 2
 			continue
 		}
-		if b == b'[' { return .None }
+		if b == b'[' {
+			return .None
+		}
 		if b == b']' {
 			labelClose = i
 			break
@@ -270,7 +322,9 @@ fun TryParseLinkDef(lines: List[String], idx: I64) -> ?struct(String, LinkDef, I
 		return .None
 	}
 	let normLabel = NormalizeRefLabel(win[labelStart..labelClose])
-	if normLabel == "" { return .None }
+	if normLabel == "" {
+		return .None
+	}
 
 	let afterColon = SkipWsSingleNewline(win, labelClose + 2)
 	let destRes = match ParseDestination(win, afterColon.0) {
@@ -314,11 +368,15 @@ fun TryParseLinkDef(lines: List[String], idx: I64) -> ?struct(String, LinkDef, I
 
 fun CanInterruptParagraph(lines: List[String], idx: I64) -> Bool {
 	let line = lines[idx]
-	if IsBlankLine(line) { return true }
+	if IsBlankLine(line) {
+		return true
+	}
 	if let .Some(_) = TryParseSetextUnderline(line) {
 		return true
 	}
-	if IsThematicBreak(line) { return true }
+	if IsThematicBreak(line) {
+		return true
+	}
 	if let .Some(_) = TryParseAtxHeading(line) {
 		return true
 	}
@@ -328,18 +386,26 @@ fun CanInterruptParagraph(lines: List[String], idx: I64) -> Bool {
 	if let .Some(_) = TryStripBlockQuote(line) {
 		return true
 	}
-	if IsValidTableStart(lines, idx) { return true }
+	if IsValidTableStart(lines, idx) {
+		return true
+	}
 	if let .Some(lm) = TryParseListMarker(line) {
 		if !lm.isEmptyFirstLine {
-			if !lm.ordered || lm.startNum == 1 { return true }
+			if !lm.ordered || lm.startNum == 1 {
+				return true
+			}
 		}
 	}
 	false
 }
 
 fun CanInterruptTableBody(line: String) -> Bool {
-	if IsBlankLine(line) { return true }
-	if IsThematicBreak(line) { return true }
+	if IsBlankLine(line) {
+		return true
+	}
+	if IsThematicBreak(line) {
+		return true
+	}
 	if let .Some(_) = TryParseAtxHeading(line) {
 		return true
 	}

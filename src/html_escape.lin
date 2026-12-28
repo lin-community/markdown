@@ -13,7 +13,9 @@ pub fun EscapeHtml(s: String) -> String {
 		}
 		scan += 1
 	}
-	if !needsEscape { return s }
+	if !needsEscape {
+		return s
+	}
 	let sb = StringBuilder.WithCapacity(n)
 	var i: I64 = 0
 	var chunkStart = 0
@@ -46,9 +48,15 @@ pub fun EscapeHtml(s: String) -> String {
 
 @NoGC
 fun HexDigitVal(b: U8) -> I64 {
-	if b >= b'0' && b <= b'9' { return (b - b'0') as I64 }
-	if b >= b'a' && b <= b'f' { return 10 + (b - b'a') as I64 }
-	if b >= b'A' && b <= b'F' { return 10 + (b - b'A') as I64 }
+	if b >= b'0' && b <= b'9' {
+		return (b - b'0') as I64
+	}
+	if b >= b'a' && b <= b'f' {
+		return 10 + (b - b'a') as I64
+	}
+	if b >= b'A' && b <= b'F' {
+		return 10 + (b - b'A') as I64
+	}
 	-1
 }
 
@@ -59,13 +67,15 @@ fun NormalizeUrlForSchemeCheck(raw: String) -> String {
 	var scan: I64 = 0
 	for scan < n {
 		let b = raw.ByteAt(scan)
-		if b <= 0x20 as U8 || b == 0x7F as U8 || b == b'%' || b == b'&' || b >= b'A' && b <= b'Z' {
+		if b <= 0x20 as U8 || b == 0x7F as U8 || b == b'%' || b == b'&' || (b >= b'A' && b <= b'Z') {
 			clean = false
 			break
 		}
 		scan += 1
 	}
-	if clean { return raw }
+	if clean {
+		return raw
+	}
 	let sb = StringBuilder.WithCapacity(n)
 	var i: I64 = 0
 	for i < n {
@@ -78,7 +88,7 @@ fun NormalizeUrlForSchemeCheck(raw: String) -> String {
 			let hi = HexDigitVal(raw.ByteAt(i + 1))
 			let lo = HexDigitVal(raw.ByteAt(i + 2))
 			if hi >= 0 && lo >= 0 {
-				let decoded = (hi << 4 | lo) as U8
+				let decoded = ((hi << 4) | lo) as U8
 				if decoded > 0x20 as U8 && decoded != 0x7F as U8 {
 					sb.AppendByte(decoded.ToAsciiLower())
 				}
@@ -104,8 +114,14 @@ fun NormalizeUrlForSchemeCheck(raw: String) -> String {
 				} else {
 					-1
 				}
-				if dv < 0 { break }
-				code = if isHex { code << 4 | dv } else { code * 10 + dv }
+				if dv < 0 {
+					break
+				}
+				code = if isHex {
+					(code << 4) | dv
+				} else {
+					code * 10 + dv
+				}
 				digits += 1
 				k += 1
 			}
@@ -129,30 +145,40 @@ fun NormalizeUrlForSchemeCheck(raw: String) -> String {
 /// Returns `true` if `url` is safe from XSS scheme execution (`javascript:`, `vbscript:`, `data:text/html`, etc.).
 pub fun IsSafeUrl(url: String) -> Bool {
 	let norm = NormalizeUrlForSchemeCheck(url)
-	if norm.Len() == 0 { return true }
+	if norm.Len() == 0 {
+		return true
+	}
 
 	// Find first `:`, stopping if `/`, `?`, or `#` appears before `:` (which indicates a relative URL)
 	var colonIdx = -1
 	var i: I64 = 0
 	for i < norm.Len() {
 		let b = norm.ByteAt(i)
-		if b == b'/' || b == b'?' || b == b'#' { return true }
+		if b == b'/' || b == b'?' || b == b'#' {
+			return true
+		}
 		if b == b':' {
 			colonIdx = i
 			break
 		}
 		i += 1
 	}
-	if colonIdx < 0 { return true }
+	if colonIdx < 0 {
+		return true
+	}
 
 	let scheme = norm[0..colonIdx]
-	if scheme == "http" || scheme == "https" || scheme == "mailto" || scheme == "tel" || scheme == "ftp" || scheme == "irc" || scheme == "ircs" {
+	if scheme == "http" || scheme == "https" || scheme == "mailto" || scheme == "tel" ||
+			scheme == "ftp" || scheme == "irc" || scheme == "ircs" {
 		return true
 	}
 	if scheme == "data" {
 		let rest = norm[colonIdx + 1..norm.Len()]
 		// Allow only non-scriptable raster image data URIs (never text/html or image/svg+xml)
-		if rest.StartsWith("image/png;") || rest.StartsWith("image/jpeg;") || rest.StartsWith("image/jpg;") || rest.StartsWith("image/gif;") || rest.StartsWith("image/webp;") || rest.StartsWith("image/bmp;") || rest.StartsWith("image/avif;") {
+		if rest.StartsWith("image/png;") || rest.StartsWith("image/jpeg;") ||
+				rest.StartsWith("image/jpg;") || rest.StartsWith("image/gif;") ||
+				rest.StartsWith("image/webp;") || rest.StartsWith("image/bmp;") ||
+				rest.StartsWith("image/avif;") {
 			return true
 		}
 		return false
@@ -165,7 +191,9 @@ fun FirstWord(s: String) -> String {
 	var i: I64 = 0
 	for i < t.Len() {
 		let b = t.ByteAt(i)
-		if b <= 0x20 as U8 { break }
+		if b <= 0x20 as U8 {
+			break
+		}
 		i += 1
 	}
 	t[0..i]
@@ -174,9 +202,9 @@ fun FirstWord(s: String) -> String {
 fun AlignAttr(align: TableAlign) -> String {
 	match align {
 		.None => ""
-		.Left => " align=\"left\""
-		.Center => " align=\"center\""
-		.Right => " align=\"right\""
+		.Left => #" align="left""#
+		.Center => #" align="center""#
+		.Right => #" align="right""#
 	}
 }
 
@@ -205,7 +233,11 @@ fun RenderInlinesTo(sb: StringBuilder, inlines: List[Inline], opts: RenderOption
 				sb.Append("</del>")
 			}
 			.Link(ch, url, title) => {
-				let safeUrl = if opts.allowUnsafeUrls || IsSafeUrl(url) { url } else { "" }
+				let safeUrl = if opts.allowUnsafeUrls || IsSafeUrl(url) {
+					url
+				} else {
+					""
+				}
 				sb.Append("<a href=\"")
 				sb.Append(EscapeHtml(safeUrl))
 				sb.AppendByte(b'"')
@@ -219,10 +251,14 @@ fun RenderInlinesTo(sb: StringBuilder, inlines: List[Inline], opts: RenderOption
 				sb.Append("</a>")
 			}
 			.Image(alt, url, title) => {
-				let safeUrl = if opts.allowUnsafeUrls || IsSafeUrl(url) { url } else { "" }
+				let safeUrl = if opts.allowUnsafeUrls || IsSafeUrl(url) {
+					url
+				} else {
+					""
+				}
 				sb.Append("<img src=\"")
 				sb.Append(EscapeHtml(safeUrl))
-				sb.Append("\" alt=\"")
+				sb.Append(#"" alt=""#)
 				sb.Append(EscapeHtml(alt))
 				sb.AppendByte(b'"')
 				if title != "" {
@@ -256,7 +292,9 @@ fun IsTightList(items: List[ListItem]) -> Bool {
 				.ListBlock(_, _, _) => {}
 				.Paragraph(_) => {
 					nonListCount += 1
-					if nonListCount > 1 { return false }
+					if nonListCount > 1 {
+						return false
+					}
 				}
 				_ => return false
 			}
@@ -268,15 +306,15 @@ fun IsTightList(items: List[ListItem]) -> Bool {
 fun CheckboxHtml(checked: Bool, xhtml: Bool) -> String {
 	if xhtml {
 		if checked {
-			"<input type=\"checkbox\" checked=\"checked\" disabled=\"disabled\" /> "
+			#"<input type="checkbox" checked="checked" disabled="disabled" /> "#
 		} else {
-			"<input type=\"checkbox\" disabled=\"disabled\" /> "
+			#"<input type="checkbox" disabled="disabled" /> "#
 		}
 	} else {
 		if checked {
-			"<input type=\"checkbox\" checked disabled> "
+			#"<input type="checkbox" checked disabled> "#
 		} else {
-			"<input type=\"checkbox\" disabled> "
+			#"<input type="checkbox" disabled> "#
 		}
 	}
 }
@@ -417,7 +455,11 @@ fun RenderBlocksTo(sb: StringBuilder, blocks: List[Block], opts: RenderOptions) 
 				sb.Append("<table>\n<thead>\n<tr>\n")
 				var col: I64 = 0
 				for col < headers.Len() {
-					let align = if col < aligns.Len() { aligns[col] } else { TableAlign.None }
+					let align = if col < aligns.Len() {
+						aligns[col]
+					} else {
+						TableAlign.None
+					}
 					sb.Append("<th")
 					sb.Append(AlignAttr(align))
 					sb.AppendByte(b'>')
@@ -431,9 +473,17 @@ fun RenderBlocksTo(sb: StringBuilder, blocks: List[Block], opts: RenderOptions) 
 					for row in rows {
 						sb.Append("<tr>\n")
 						var rCol: I64 = 0
-						let numCols = if aligns.Len() > 0 { aligns.Len() } else { headers.Len() }
+						let numCols = if aligns.Len() > 0 {
+							aligns.Len()
+						} else {
+							headers.Len()
+						}
 						for rCol < numCols {
-							let align = if rCol < aligns.Len() { aligns[rCol] } else { TableAlign.None }
+							let align = if rCol < aligns.Len() {
+								aligns[rCol]
+							} else {
+								TableAlign.None
+							}
 							sb.Append("<td")
 							sb.Append(AlignAttr(align))
 							sb.AppendByte(b'>')

@@ -233,7 +233,11 @@ fun ParseInlines(src: String, defs: Map[String, LinkDef]) -> List[Inline] {
 						}
 					}
 					if accept {
-						let wrapped: Inline = if isImage { Inline.Image(InlinePlainText(childRes.nodes), url, title) } else { Inline.Link(childRes.nodes, url, title) }
+						let wrapped: Inline = if isImage {
+							Inline.Image(InlinePlainText(childRes.nodes), url, title)
+						} else {
+							Inline.Link(childRes.nodes, url, title)
+						}
 						for tokens.Len() > openerIdx {
 							_ = tokens.Pop()
 						}
@@ -316,7 +320,8 @@ fun ParseInlines(src: String, defs: Map[String, LinkDef]) -> List[Inline] {
 		i += 1
 		for i < n {
 			let nb = src.ByteAt(i)
-			if nb == b'\\' || nb == b'\n' || nb == b'`' || nb == b'<' || nb == b'!' || nb == b'[' || nb == b']' || nb == b'*' || nb == b'_' || nb == b'~' {
+			if nb == b'\\' || nb == b'\n' || nb == b'`' || nb == b'<' || nb == b'!' ||
+					nb == b'[' || nb == b']' || nb == b'*' || nb == b'_' || nb == b'~' {
 				break
 			}
 			i += 1
@@ -387,11 +392,7 @@ pub fun Slugify(text: String) -> String {
 	if res.EndsWith("-") {
 		res = res[0..res.Len() - 1]
 	}
-	if res == "" {
-		"section"
-	} else {
-		res
-	}
+	if res == "" { "section" } else { res }
 }
 
 struct SlugTracker {
