@@ -1,24 +1,10 @@
 import std.strings
 
-/// Escapes `<`, `>`, `&`, and `"` for safe inclusion in HTML text and double-quoted attributes.
-pub fun EscapeHtml(s: String) -> String {
+/// Appends HTML-escaped `s` directly into `sb` without allocating an intermediate string.
+fun EscapeHtmlTo(sb: StringBuilder, s: String) {
 	let n = s.Len()
-	var needsEscape = false
-	var scan: I64 = 0
-	for scan < n {
-		let b = s.ByteAt(scan)
-		if b == b'&' || b == b'<' || b == b'>' || b == b'"' {
-			needsEscape = true
-			break
-		}
-		scan += 1
-	}
-	if !needsEscape {
-		return s
-	}
-	let sb = StringBuilder.WithCapacity(n)
 	var i: I64 = 0
-	var chunkStart = 0
+	var chunkStart: I64 = 0
 	for i < n {
 		let b = s.ByteAt(i)
 		if b == b'&' || b == b'<' || b == b'>' || b == b'"' {
@@ -43,6 +29,26 @@ pub fun EscapeHtml(s: String) -> String {
 	if chunkStart < n {
 		sb.Append(s[chunkStart..n])
 	}
+}
+
+/// Escapes `<`, `>`, `&`, and `"` for safe inclusion in HTML text and double-quoted attributes.
+pub fun EscapeHtml(s: String) -> String {
+	let n = s.Len()
+	var needsEscape = false
+	var scan: I64 = 0
+	for scan < n {
+		let b = s.ByteAt(scan)
+		if b == b'&' || b == b'<' || b == b'>' || b == b'"' {
+			needsEscape = true
+			break
+		}
+		scan += 1
+	}
+	if !needsEscape {
+		return s
+	}
+	let sb = StringBuilder.WithCapacity(n)
+	EscapeHtmlTo(sb, s)
 	sb.Build()
 }
 
@@ -211,10 +217,10 @@ fun AlignAttr(align: TableAlign) -> String {
 fun RenderInlinesTo(sb: StringBuilder, inlines: List[Inline], opts: RenderOptions) {
 	for node in inlines {
 		match node {
-			.Text(s) => sb.Append(EscapeHtml(s))
+			.Text(s) => EscapeHtmlTo(sb, s)
 			.CodeSpan(s) => {
 				sb.Append("<code>")
-				sb.Append(EscapeHtml(s))
+				EscapeHtmlTo(sb, s)
 				sb.Append("</code>")
 			}
 			.Emphasis(ch) => {
@@ -239,11 +245,11 @@ fun RenderInlinesTo(sb: StringBuilder, inlines: List[Inline], opts: RenderOption
 					""
 				}
 				sb.Append("<a href=\"")
-				sb.Append(EscapeHtml(safeUrl))
+				EscapeHtmlTo(sb, safeUrl)
 				sb.AppendByte(b'"')
 				if title != "" {
 					sb.Append(" title=\"")
-					sb.Append(EscapeHtml(title))
+					EscapeHtmlTo(sb, title)
 					sb.AppendByte(b'"')
 				}
 				sb.AppendByte(b'>')
@@ -257,13 +263,13 @@ fun RenderInlinesTo(sb: StringBuilder, inlines: List[Inline], opts: RenderOption
 					""
 				}
 				sb.Append("<img src=\"")
-				sb.Append(EscapeHtml(safeUrl))
+				EscapeHtmlTo(sb, safeUrl)
 				sb.Append(#"" alt=""#)
-				sb.Append(EscapeHtml(alt))
+				EscapeHtmlTo(sb, alt)
 				sb.AppendByte(b'"')
 				if title != "" {
 					sb.Append(" title=\"")
-					sb.Append(EscapeHtml(title))
+					EscapeHtmlTo(sb, title)
 					sb.AppendByte(b'"')
 				}
 				if opts.xhtml {
@@ -335,7 +341,7 @@ fun RenderBlocksTo(sb: StringBuilder, blocks: List[Block], opts: RenderOptions) 
 				sb.Append(tag)
 				if opts.headingIds && slug != "" {
 					sb.Append(" id=\"")
-					sb.Append(EscapeHtml(slug))
+					EscapeHtmlTo(sb, slug)
 					sb.AppendByte(b'"')
 				}
 				sb.AppendByte(b'>')
@@ -353,12 +359,12 @@ fun RenderBlocksTo(sb: StringBuilder, blocks: List[Block], opts: RenderOptions) 
 				let lang = FirstWord(info)
 				if lang != "" {
 					sb.Append("<pre><code class=\"language-")
-					sb.Append(EscapeHtml(lang))
+					EscapeHtmlTo(sb, lang)
 					sb.Append("\">")
 				} else {
 					sb.Append("<pre><code>")
 				}
-				sb.Append(EscapeHtml(code))
+				EscapeHtmlTo(sb, code)
 				sb.Append("</code></pre>\n")
 			}
 			.BlockQuote(children) => {

@@ -15,11 +15,11 @@ fun ParseInlines(src: String, defs: Map[String, LinkDef]) -> List[Inline] {
 			if i + 1 < n {
 				let nextB = src.ByteAt(i + 1)
 				if nextB == b'\n' {
-					let pending = textBuf.Build()
-					if pending.Len() > 0 {
+					if textBuf.Len() > 0 {
+						let pending = textBuf.Build()
 						tokens.Push(InlineToken.Node(Inline.Text(pending), 1))
+						textBuf = StringBuilder.New()
 					}
-					textBuf = StringBuilder.New()
 					tokens.Push(InlineToken.Node(Inline.HardBreak, 1))
 					i += 2
 					for i < n && IsSpaceOrTab(src.ByteAt(i)) {
@@ -40,17 +40,18 @@ fun ParseInlines(src: String, defs: Map[String, LinkDef]) -> List[Inline] {
 
 		// 2. Line break (`  \n` -> HardBreak, `\n` -> SoftBreak)
 		if b == b'\n' {
-			let pending = textBuf.Build()
-			textBuf = StringBuilder.New()
-			var end = pending.Len()
 			var trailingSpaces: I64 = 0
-			for end > 0 && pending.ByteAt(end - 1) == b' ' {
-				trailingSpaces += 1
-				end -= 1
-			}
-			let trimmed = pending[0..end]
-			if trimmed.Len() > 0 {
-				tokens.Push(InlineToken.Node(Inline.Text(trimmed), 1))
+			if textBuf.Len() > 0 {
+				let pending = textBuf.Build()
+				textBuf = StringBuilder.New()
+				var end = pending.Len()
+				for end > 0 && pending.ByteAt(end - 1) == b' ' {
+					trailingSpaces += 1
+					end -= 1
+				}
+				if end > 0 {
+					tokens.Push(InlineToken.Node(Inline.Text(pending[0..end]), 1))
+				}
 			}
 			if trailingSpaces >= 2 {
 				tokens.Push(InlineToken.Node(Inline.HardBreak, 1))
@@ -74,8 +75,8 @@ fun ParseInlines(src: String, defs: Map[String, LinkDef]) -> List[Inline] {
 			}
 			let closePos = FindClosingBackticks(src, i, tickLen)
 			if closePos >= 0 {
-				let pending = textBuf.Build()
-				if pending.Len() > 0 {
+				if textBuf.Len() > 0 {
+					let pending = textBuf.Build()
 					tokens.Push(InlineToken.Node(Inline.Text(pending), 1))
 					textBuf = StringBuilder.New()
 				}
@@ -91,8 +92,8 @@ fun ParseInlines(src: String, defs: Map[String, LinkDef]) -> List[Inline] {
 		// 4. Autolink (`<https://...>` or `<user@example.com>`)
 		if b == b'<' {
 			if let .Some(autoRes) = TryParseAutolink(src, i) {
-				let pending = textBuf.Build()
-				if pending.Len() > 0 {
+				if textBuf.Len() > 0 {
+					let pending = textBuf.Build()
 					tokens.Push(InlineToken.Node(Inline.Text(pending), 1))
 					textBuf = StringBuilder.New()
 				}
@@ -107,8 +108,8 @@ fun ParseInlines(src: String, defs: Map[String, LinkDef]) -> List[Inline] {
 
 		// 5. Image opener (`![`): push onto iterative bracket stack (no recursive backtracking)
 		if b == b'!' && i + 1 < n && src.ByteAt(i + 1) == b'[' {
-			let pending = textBuf.Build()
-			if pending.Len() > 0 {
+			if textBuf.Len() > 0 {
+				let pending = textBuf.Build()
 				tokens.Push(InlineToken.Node(Inline.Text(pending), 1))
 				textBuf = StringBuilder.New()
 			}
@@ -121,8 +122,8 @@ fun ParseInlines(src: String, defs: Map[String, LinkDef]) -> List[Inline] {
 
 		// 6. Link opener (`[`): push onto iterative bracket stack
 		if b == b'[' {
-			let pending = textBuf.Build()
-			if pending.Len() > 0 {
+			if textBuf.Len() > 0 {
+				let pending = textBuf.Build()
 				tokens.Push(InlineToken.Node(Inline.Text(pending), 1))
 				textBuf = StringBuilder.New()
 			}
@@ -140,8 +141,8 @@ fun ParseInlines(src: String, defs: Map[String, LinkDef]) -> List[Inline] {
 				i += 1
 				continue
 			}
-			let pending = textBuf.Build()
-			if pending.Len() > 0 {
+			if textBuf.Len() > 0 {
+				let pending = textBuf.Build()
 				tokens.Push(InlineToken.Node(Inline.Text(pending), 1))
 				textBuf = StringBuilder.New()
 			}
@@ -306,8 +307,8 @@ fun ParseInlines(src: String, defs: Map[String, LinkDef]) -> List[Inline] {
 				continue
 			}
 
-			let pending = textBuf.Build()
-			if pending.Len() > 0 {
+			if textBuf.Len() > 0 {
+				let pending = textBuf.Build()
 				tokens.Push(InlineToken.Node(Inline.Text(pending), 1))
 				textBuf = StringBuilder.New()
 			}
@@ -329,8 +330,8 @@ fun ParseInlines(src: String, defs: Map[String, LinkDef]) -> List[Inline] {
 		textBuf.Append(src[runStart..i])
 	}
 
-	let tail = textBuf.Build()
-	if tail.Len() > 0 {
+	if textBuf.Len() > 0 {
+		let tail = textBuf.Build()
 		tokens.Push(InlineToken.Node(Inline.Text(tail), 1))
 	}
 
