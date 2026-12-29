@@ -1,6 +1,8 @@
 # markdown
 
-Pure-Lin CommonMark and GFM Markdown AST parser, safe HTML renderer, and heading/TOC extractor for the [Lin](https://github.com/linlang-dev/lin) programming language.
+English | [简体中文](README.zh-CN.md)
+
+Pure-Lin CommonMark and GFM Markdown AST parser, safe HTML renderer, and heading/TOC extractor for the [Lin](https://github.com/linlang-dev/lin) programming language (`>=0.22.0`).
 
 ## Features
 
@@ -14,7 +16,7 @@ Pure-Lin CommonMark and GFM Markdown AST parser, safe HTML renderer, and heading
 
 ```toml
 [dependencies]
-"lin-community/markdown" = "0.1.4"
+"lin-community/markdown" = "0.1.7"
 ```
 
 ```bash
