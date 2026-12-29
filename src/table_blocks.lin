@@ -9,6 +9,22 @@ fun SplitTableCells(line: String) -> List[String] {
 	if s.EndsWith("|") && CountTrailingBackslashes(s, s.Len() - 1) % 2 == 0 {
 		s = s[0..s.Len() - 1]
 	}
+	// Zero-StringBuilder fast path when the row contains no backslash escapes (99%+ of tables).
+	if FindByteSimd(s, 0, b'\\') < 0 {
+		let cells: List[String] = List[String].WithCapacity(6)
+		let sn = s.Len()
+		var start: I64 = 0
+		for start <= sn {
+			let hit = FindByteSimd(s, start, b'|')
+			if hit < 0 {
+				cells.Push(TrimSpacesTabs(s[start..sn]))
+				break
+			}
+			cells.Push(TrimSpacesTabs(s[start..hit]))
+			start = hit + 1
+		}
+		return cells
+	}
 	let cells: List[String] = []
 	var sb = StringBuilder.New()
 	var i: I64 = 0
@@ -113,6 +129,17 @@ fun IsValidTableStart(lines: List[String], idx: I64) -> Bool {
 	if idx + 1 >= lines.Len() {
 		return false
 	}
+	// Fast O(1) pre-filter on the delimiter row `lines[idx + 1]`: a valid GFM delimiter row
+	// must have < 4 leading indent and start with `|`, `-`, or `:`.
+	let delimLine = lines[idx + 1]
+	let delimInd = CountIndent(delimLine)
+	if delimInd.0 >= 4 || delimInd.1 >= delimLine.Len() {
+		return false
+	}
+	let d0 = delimLine.ByteAt(delimInd.1)
+	if d0 != b'|' && d0 != b'-' && d0 != b':' {
+		return false
+	}
 	let hdrLine = lines[idx]
 	if IsBlankLine(hdrLine) {
 		return false
@@ -136,7 +163,7 @@ fun IsValidTableStart(lines: List[String], idx: I64) -> Bool {
 	if IsThematicBreak(hdrLine) {
 		return false
 	}
-	match TryParseTableDelimiterRow(lines[idx + 1]) {
+	match TryParseTableDelimiterRow(delimLine) {
 		.None => false
 		.Some(aligns) => {
 			let hdrCells = SplitTableCells(hdrLine)
@@ -368,31 +395,46 @@ fun TryParseLinkDef(lines: List[String], idx: I64) -> ?struct(String, LinkDef, I
 
 fun CanInterruptParagraph(lines: List[String], idx: I64) -> Bool {
 	let line = lines[idx]
-	if IsBlankLine(line) {
+	let ind = CountIndent(line)
+	if ind.1 >= line.Len() {
 		return true
 	}
-	if let .Some(_) = TryParseSetextUnderline(line) {
-		return true
+	if ind.0 >= 4 {
+		return false
 	}
-	if IsThematicBreak(line) {
-		return true
+	let b0 = line.ByteAt(ind.1)
+	if b0 == b'=' || b0 == b'-' {
+		if let .Some(_) = TryParseSetextUnderline(line) {
+			return true
+		}
 	}
-	if let .Some(_) = TryParseAtxHeading(line) {
-		return true
+	if b0 == b'-' || b0 == b'*' || b0 == b'_' {
+		if IsThematicBreak(line) {
+			return true
+		}
 	}
-	if let .Some(_) = TryParseFenceOpen(line) {
-		return true
+	if b0 == b'#' {
+		if let .Some(_) = TryParseAtxHeading(line) {
+			return true
+		}
 	}
-	if let .Some(_) = TryStripBlockQuote(line) {
+	if b0 == b'`' || b0 == b'~' {
+		if let .Some(_) = TryParseFenceOpen(line) {
+			return true
+		}
+	}
+	if b0 == b'>' {
 		return true
 	}
 	if IsValidTableStart(lines, idx) {
 		return true
 	}
-	if let .Some(lm) = TryParseListMarker(line) {
-		if !lm.isEmptyFirstLine {
-			if !lm.ordered || lm.startNum == 1 {
-				return true
+	if b0 == b'-' || b0 == b'*' || b0 == b'+' || (b0 >= b'0' && b0 <= b'9') {
+		if let .Some(lm) = TryParseListMarker(line) {
+			if !lm.isEmptyFirstLine {
+				if !lm.ordered || lm.startNum == 1 {
+					return true
+				}
 			}
 		}
 	}
@@ -400,23 +442,36 @@ fun CanInterruptParagraph(lines: List[String], idx: I64) -> Bool {
 }
 
 fun CanInterruptTableBody(line: String) -> Bool {
-	if IsBlankLine(line) {
+	let ind = CountIndent(line)
+	if ind.1 >= line.Len() {
 		return true
 	}
-	if IsThematicBreak(line) {
+	if ind.0 >= 4 {
+		return false
+	}
+	let b0 = line.ByteAt(ind.1)
+	if b0 == b'-' || b0 == b'*' || b0 == b'_' {
+		if IsThematicBreak(line) {
+			return true
+		}
+	}
+	if b0 == b'#' {
+		if let .Some(_) = TryParseAtxHeading(line) {
+			return true
+		}
+	}
+	if b0 == b'`' || b0 == b'~' {
+		if let .Some(_) = TryParseFenceOpen(line) {
+			return true
+		}
+	}
+	if b0 == b'>' {
 		return true
 	}
-	if let .Some(_) = TryParseAtxHeading(line) {
-		return true
-	}
-	if let .Some(_) = TryParseFenceOpen(line) {
-		return true
-	}
-	if let .Some(_) = TryStripBlockQuote(line) {
-		return true
-	}
-	if let .Some(_) = TryParseListMarker(line) {
-		return true
+	if b0 == b'-' || b0 == b'*' || b0 == b'+' || (b0 >= b'0' && b0 <= b'9') {
+		if let .Some(_) = TryParseListMarker(line) {
+			return true
+		}
 	}
 	false
 }

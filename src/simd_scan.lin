@@ -1,0 +1,413 @@
+//! SIMD (`core.simd.U8x16`) + `@NoGC` pinned raw-pointer scanners and fast HTML buffer writers for `markdown`.
+
+import core.bits
+import core.mem
+import core.simd
+
+/// 256-entry `.rodata` LUT marking the 10 inline Markdown special bytes:
+/// `\n` (0x0A), `!` (0x21), `*` (0x2A), `<` (0x3C), `[` (0x5B), `\` (0x5C), `]` (0x5D), `_` (0x5F), `` ` `` (0x60), `~` (0x7E).
+const INLINE_SPECIAL_LUT: Slice[U8] = [
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 1u8, 0u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 0u8, 0u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 0u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 1u8, 1u8, 1u8, 0u8,
+	1u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+]
+
+/// Scans forward in `ip[pos..n)` for the first byte marked in `INLINE_SPECIAL_LUT` using 4x unrolled `@NoGC` loads.
+// SAFETY: caller pins `ip[0..n)` and `lut[0..256)` with `0 <= pos <= n`.
+@NoGC
+unsafe fun ScanInlineSpecialPtr(ip: *U8, pos: I64, n: I64, lut: *U8) -> I64 {
+	var i = pos
+	// SAFETY: caller pins `ip[0..n)` and `lut[0..256)`; U8 index is always in `0..255`.
+	unsafe {
+		for i + 4 <= n {
+			if (*(lut + *(ip + i) as I64) | *(lut + *(ip + i + 1) as I64) |
+					*(lut + *(ip + i + 2) as I64) | *(lut + *(ip + i + 3) as I64)) != 0u8 {
+				if *(lut + *(ip + i) as I64) != 0u8 {
+					return i
+				}
+				if *(lut + *(ip + i + 1) as I64) != 0u8 {
+					return i + 1
+				}
+				if *(lut + *(ip + i + 2) as I64) != 0u8 {
+					return i + 2
+				}
+				return i + 3
+			}
+			i += 4
+		}
+		for i < n {
+			if *(lut + *(ip + i) as I64) != 0u8 {
+				return i
+			}
+			i += 1
+		}
+	}
+	n
+}
+
+/// Scans forward in `ip[pos..n)` for `needle` using 16-byte `core.simd.U8x16` (`EqMask` + `TrailingZeros32`).
+/// Returns byte offset or `-1` if not found.
+// SAFETY: caller pins `ip[0..n)` with `0 <= pos <= n`.
+@NoGC
+unsafe fun FindByteSimdPtr(ip: *U8, pos: I64, n: I64, needle: U8) -> I64 {
+	var p = pos
+	// SAFETY: caller pins `ip[0..n)`; SIMD loads guard `p + 16 <= n`.
+	unsafe {
+		if n - p >= 16 {
+			let vn = simd.U8x16.Splat(needle)
+			for p + 16 <= n {
+				let m = simd.U8x16.Load(ip + p).EqMask(vn)
+				if m != 0u32 {
+					return p + bits.TrailingZeros32(m)
+				}
+				p += 16
+			}
+		}
+		for p < n {
+			if *(ip + p) == needle {
+				return p
+			}
+			p += 1
+		}
+	}
+	-1
+}
+
+/// Safe wrapper searching `s[pos..s.Len())` for `needle` using SIMD `U8x16`.
+@NoGC
+fun FindByteSimd(s: String, pos: I64, needle: U8) -> I64 {
+	let n = s.Len()
+	if pos < 0 || pos >= n {
+		return -1
+	}
+	fixed (s) {
+		// SAFETY: `s` is pinned with `n` readable bytes and `0 <= pos < n`.
+		unsafe FindByteSimdPtr(s.AsPtr(), pos, n, needle)
+	}
+}
+
+/// Returns `true` if `s` contains any NUL (`0x00`) or CR (`\r`) byte, using 16-byte SIMD `U8x16`.
+@NoGC
+fun NeedsInputNormalizeSimd(s: String) -> Bool {
+	let n = s.Len()
+	fixed (s) {
+		// SAFETY: `s` is pinned with `n` readable bytes; SIMD loads guard `p + 16 <= n`.
+		unsafe {
+			let ip = s.AsPtr()
+			var p: I64 = 0
+			if n >= 16 {
+				let vZero = simd.U8x16.Zero()
+				let vCr = simd.U8x16.Splat(b'\r')
+				for p + 16 <= n {
+					let v = simd.U8x16.Load(ip + p)
+					if (v.EqMask(vZero) | v.EqMask(vCr)) != 0u32 {
+						return true
+					}
+					p += 16
+				}
+			}
+			for p < n {
+				let b = *(ip + p)
+				if b == 0u8 || b == b'\r' {
+					return true
+				}
+				p += 1
+			}
+		}
+	}
+	false
+}
+
+/// Splits `s` on `\n` using 16-byte SIMD `U8x16` newline scanning into a pre-sized `List[String]`.
+fun SplitLinesSimd(s: String) -> List[String] {
+	let n = s.Len()
+	if n == 0 {
+		return []
+	}
+	var capHint = n / 40 + 8
+	if capHint > 32768 {
+		capHint = 32768
+	}
+	let out = List[String].WithCapacity(capHint)
+	var start: I64 = 0
+	fixed (s) {
+		// SAFETY: `s` is pinned with `n` readable bytes; SIMD loads guard `p + 16 <= n`.
+		unsafe {
+			let ip = s.AsPtr()
+			let vLf = simd.U8x16.Splat(b'\n')
+			var p: I64 = 0
+			for p + 16 <= n {
+				var m = simd.U8x16.Load(ip + p).EqMask(vLf)
+				for m != 0u32 {
+					let bit = bits.TrailingZeros32(m)
+					let nlPos = p + bit
+					out.Push(s[start..nlPos])
+					start = nlPos + 1
+					m = m & m - 1u32
+				}
+				p += 16
+			}
+			for p < n {
+				if *(ip + p) == b'\n' {
+					out.Push(s[start..p])
+					start = p + 1
+				}
+				p += 1
+			}
+		}
+	}
+	if start < n {
+		out.Push(s[start..n])
+	}
+	out
+}
+
+/// Returns `true` if `s` contains any HTML-escapable byte (`&`, `<`, `>`, `"`), using 16-byte SIMD `U8x16`.
+@NoGC
+fun NeedsHtmlEscapeSimd(s: String) -> Bool {
+	let n = s.Len()
+	fixed (s) {
+		// SAFETY: `s` is pinned with `n` readable bytes; SIMD loads guard `p + 16 <= n`.
+		unsafe {
+			let ip = s.AsPtr()
+			var p: I64 = 0
+			if n >= 16 {
+				let vAmp = simd.U8x16.Splat(b'&')
+				let vLt = simd.U8x16.Splat(b'<')
+				let vGt = simd.U8x16.Splat(b'>')
+				let vQuot = simd.U8x16.Splat(b'"')
+				for p + 16 <= n {
+					let v = simd.U8x16.Load(ip + p)
+					if (v.EqMask(vAmp) | v.EqMask(vLt) | v.EqMask(vGt) | v.EqMask(vQuot)) != 0u32 {
+						return true
+					}
+					p += 16
+				}
+			}
+			for p < n {
+				let b = *(ip + p)
+				if b == b'&' || b == b'<' || b == b'>' || b == b'"' {
+					return true
+				}
+				p += 1
+			}
+		}
+	}
+	false
+}
+
+/// Appends raw bytes of `s` directly into `dst` using inline loop (short tags) or `mem.Copy`.
+fun AppendRawStr(dst: List[U8], s: String) {
+	let n = s.Len()
+	if n == 0 {
+		return
+	}
+	let base = dst.Len()
+	if dst.Cap() - base < n {
+		dst.Reserve(n)
+	}
+	fixed (dst, s) {
+		// SAFETY: `dst` has at least `n` spare bytes after `base`; `s` has `n` readable bytes.
+		unsafe {
+			let outPtr = dst.AsPtr() + base
+			let inPtr = s.AsPtr()
+			if n <= 16 {
+				var i: I64 = 0
+				for i < n {
+					*(outPtr + i) = *(inPtr + i)
+					i += 1
+				}
+			} else {
+				mem.Copy(outPtr, inPtr, n)
+			}
+		}
+	}
+	// SAFETY: `base + n <= dst.Cap()` and all `n` bytes were written.
+	unsafe dst.SetLen(base + n)
+}
+
+/// Appends a single byte into `dst`.
+fun AppendRawByte(dst: List[U8], b: U8) {
+	dst.Push(b)
+}
+
+/// SIMD `core.simd.U8x16` single-pass HTML escaper (`&`, `<`, `>`, `"`) directly into `dst: List[U8]`.
+/// Copies 16 clean bytes at a time via `v.Store`, only branching on actual HTML meta-characters.
+fun EscapeHtmlToList(dst: List[U8], s: String) {
+	let n = s.Len()
+	if n == 0 {
+		return
+	}
+	if n < 16 {
+		let base = dst.Len()
+		let need = n * 6
+		if dst.Cap() - base < need {
+			dst.Reserve(need)
+		}
+		var w = base
+		fixed (dst, s) {
+			// SAFETY: `dst` has at least `n * 6` spare bytes after `base` (max HTML entity expansion); `s` has `n` bytes.
+			unsafe {
+				let outPtr = dst.AsPtr()
+				let inPtr = s.AsPtr()
+				var i: I64 = 0
+				for i < n {
+					let b = *(inPtr + i)
+					if b == b'&' {
+						*(outPtr + w) = b'&'
+						*(outPtr + w + 1) = b'a'
+						*(outPtr + w + 2) = b'm'
+						*(outPtr + w + 3) = b'p'
+						*(outPtr + w + 4) = b';'
+						w += 5
+					} else if b == b'<' {
+						*(outPtr + w) = b'&'
+						*(outPtr + w + 1) = b'l'
+						*(outPtr + w + 2) = b't'
+						*(outPtr + w + 3) = b';'
+						w += 4
+					} else if b == b'>' {
+						*(outPtr + w) = b'&'
+						*(outPtr + w + 1) = b'g'
+						*(outPtr + w + 2) = b't'
+						*(outPtr + w + 3) = b';'
+						w += 4
+					} else if b == b'"' {
+						*(outPtr + w) = b'&'
+						*(outPtr + w + 1) = b'q'
+						*(outPtr + w + 2) = b'u'
+						*(outPtr + w + 3) = b'o'
+						*(outPtr + w + 4) = b't'
+						*(outPtr + w + 5) = b';'
+						w += 6
+					} else {
+						*(outPtr + w) = b
+						w += 1
+					}
+					i += 1
+				}
+			}
+		}
+		// SAFETY: `w <= base + need <= dst.Cap()` and all bytes in `base..w` were written.
+		unsafe dst.SetLen(w)
+		return
+	}
+	var i: I64 = 0
+	for i < n {
+		let curLen = dst.Len()
+		let rem = n - i
+		if dst.Cap() - curLen < rem + 16 {
+			dst.Reserve(rem + 16)
+		}
+		let capLim = dst.Cap()
+		var w = curLen
+		fixed (dst, s) {
+			// SAFETY: `dst` is pinned with capacity `capLim`, `s` is pinned with length `n`;
+			// every write checks `w + need <= capLim` before storing.
+			unsafe {
+				let outPtr = dst.AsPtr()
+				let inPtr = s.AsPtr()
+				let vAmp = simd.U8x16.Splat(b'&')
+				let vLt = simd.U8x16.Splat(b'<')
+				let vGt = simd.U8x16.Splat(b'>')
+				let vQuot = simd.U8x16.Splat(b'"')
+				for i < n {
+					for i + 16 <= n && w + 16 <= capLim {
+						let v = simd.U8x16.Load(inPtr + i)
+						let m = v.EqMask(vAmp) | v.EqMask(vLt) | v.EqMask(vGt) | v.EqMask(vQuot)
+						if m == 0u32 {
+							v.Store(outPtr + w)
+							i += 16
+							w += 16
+						} else {
+							let k = bits.TrailingZeros32(m)
+							if k > 0 {
+								v.Store(outPtr + w)
+								i += k
+								w += k
+							}
+							break
+						}
+					}
+					if i >= n {
+						break
+					}
+					let b = *(inPtr + i)
+					if b == b'&' {
+						if w + 5 > capLim {
+							break
+						}
+						*(outPtr + w) = b'&'
+						*(outPtr + w + 1) = b'a'
+						*(outPtr + w + 2) = b'm'
+						*(outPtr + w + 3) = b'p'
+						*(outPtr + w + 4) = b';'
+						w += 5
+						i += 1
+					} else if b == b'<' {
+						if w + 4 > capLim {
+							break
+						}
+						*(outPtr + w) = b'&'
+						*(outPtr + w + 1) = b'l'
+						*(outPtr + w + 2) = b't'
+						*(outPtr + w + 3) = b';'
+						w += 4
+						i += 1
+					} else if b == b'>' {
+						if w + 4 > capLim {
+							break
+						}
+						*(outPtr + w) = b'&'
+						*(outPtr + w + 1) = b'g'
+						*(outPtr + w + 2) = b't'
+						*(outPtr + w + 3) = b';'
+						w += 4
+						i += 1
+					} else if b == b'"' {
+						if w + 6 > capLim {
+							break
+						}
+						*(outPtr + w) = b'&'
+						*(outPtr + w + 1) = b'q'
+						*(outPtr + w + 2) = b'u'
+						*(outPtr + w + 3) = b'o'
+						*(outPtr + w + 4) = b't'
+						*(outPtr + w + 5) = b';'
+						w += 6
+						i += 1
+					} else {
+						if w + 1 > capLim {
+							break
+						}
+						*(outPtr + w) = b
+						w += 1
+						i += 1
+					}
+				}
+			}
+		}
+		// SAFETY: `w <= capLim == dst.Cap()` and all bytes in `curLen..w` were written.
+		unsafe dst.SetLen(w)
+		if i < n {
+			let remBytes = n - i
+			let extra = if remBytes * 2 + 32 > 64 {
+				remBytes * 2 + 32
+			} else {
+				64
+			}
+			dst.Reserve(extra)
+		}
+	}
+}

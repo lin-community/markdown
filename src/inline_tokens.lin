@@ -146,19 +146,47 @@ fun RepeatByteStr(ch: U8, count: I64) -> String {
 }
 
 fun TokensToInlines(tokens: List[InlineToken], startIdx: I64, endIdx: I64) -> ResolvedInlines {
-	let raw: List[Inline] = []
+	let span = endIdx - startIdx
+	let raw: List[Inline] = if span > 0 {
+		List[Inline].WithCapacity(span)
+	} else {
+		[]
+	}
 	var maxDepth: I64 = 0
+	var prevWasText = false
+	var needsMerge = false
 	var i = startIdx
 	for i < endIdx {
 		match tokens[i] {
 			.Node(node, depth) => {
-				raw.Push(node)
+				var isText = false
+				var emptyText = false
+				match node {
+					.Text(s) => {
+						isText = true
+						emptyText = s.Len() == 0
+					}
+					_ => {}
+				}
+				if emptyText {
+					needsMerge = true
+				} else {
+					if isText && prevWasText {
+						needsMerge = true
+					}
+					prevWasText = isText
+					raw.Push(node)
+				}
 				if depth > maxDepth {
 					maxDepth = depth
 				}
 			}
 			.Delim(ch, cnt, _, _, _) => {
 				if cnt > 0 {
+					if prevWasText {
+						needsMerge = true
+					}
+					prevWasText = true
 					raw.Push(Inline.Text(RepeatByteStr(ch, cnt)))
 					if maxDepth < 1 {
 						maxDepth = 1
@@ -166,6 +194,10 @@ fun TokensToInlines(tokens: List[InlineToken], startIdx: I64, endIdx: I64) -> Re
 				}
 			}
 			.Bracket(isImage, _, _) => {
+				if prevWasText {
+					needsMerge = true
+				}
+				prevWasText = true
 				raw.Push(Inline.Text(if isImage { "![" } else { "[" }))
 				if maxDepth < 1 {
 					maxDepth = 1
@@ -175,14 +207,28 @@ fun TokensToInlines(tokens: List[InlineToken], startIdx: I64, endIdx: I64) -> Re
 		}
 		i += 1
 	}
+	if !needsMerge {
+		return ResolvedInlines{ nodes: raw; depth: maxDepth }
+	}
 	ResolvedInlines{ nodes: MergeAdjacentText(raw); depth: maxDepth }
 }
 
 fun ResolveDelimiters(initialTokens: List[InlineToken]) -> ResolvedInlines {
 	let tokens = initialTokens
+	let tLen = tokens.Len()
+	// CommonMark openersBottom prevents O(N^2) backtracking on pathological unmatched delimiter runs.
+	// Indexed by `delimKind (0=*, 1=_, 2=~) * 6 + (orig % 3) * 2 + (if canOpen { 1 } else { 0 })`.
+	var openersBottom: Array[I64, 18] = Array.Zero()
+	var bi: I64 = 0
+	for bi < 18 {
+		openersBottom[bi] = -1
+		bi += 1
+	}
+	// Active delimiter indices for O(1) amortized jump over non-delimiter tokens.
+	let delimStack: List[I64] = List[I64].WithCapacity(16)
 	var closerIdx: I64 = 0
 
-	for closerIdx < tokens.Len() {
+	for closerIdx < tLen {
 		let closer = tokens[closerIdx]
 		var cCh: U8 = 0
 		var cCnt: I64 = 0
@@ -203,19 +249,37 @@ fun ResolveDelimiters(initialTokens: List[InlineToken]) -> ResolvedInlines {
 			}
 		}
 		if !cClose || cCnt <= 0 {
+			if cOpen && cCnt > 0 {
+				delimStack.Push(closerIdx)
+			}
 			closerIdx += 1
 			continue
 		}
 
-		// Search backwards for matching opener
-		var openerIdx = closerIdx - 1
+		let delimKind: I64 = if cCh == b'*' {
+			0
+		} else if cCh == b'_' {
+			1
+		} else {
+			2
+		}
+		let bottomKey = delimKind * 6 + cOrig % 3 * 2 + (if cOpen { 1 } else { 0 })
+		let bottom = openersBottom[bottomKey]
+
+		// Search backwards ONLY across active candidate openers above `bottom`.
+		var stackPos = delimStack.Len() - 1
 		var foundOpener = -1
+		var foundStackPos = -1
 		var oCnt: I64 = 0
 		var oOrig: I64 = 0
 		var oOpen = false
 		var oClose = false
 
-		for openerIdx >= 0 {
+		for stackPos >= 0 {
+			let openerIdx = delimStack[stackPos]
+			if openerIdx <= bottom {
+				break
+			}
 			match tokens[openerIdx] {
 				.Delim(ch, cnt, orig, canO, canC) => {
 					if ch == cCh && canO && cnt > 0 {
@@ -231,6 +295,7 @@ fun ResolveDelimiters(initialTokens: List[InlineToken]) -> ResolvedInlines {
 						}
 						if eligible {
 							foundOpener = openerIdx
+							foundStackPos = stackPos
 							oCnt = cnt
 							oOrig = orig
 							oOpen = canO
@@ -241,10 +306,14 @@ fun ResolveDelimiters(initialTokens: List[InlineToken]) -> ResolvedInlines {
 				}
 				_ => {}
 			}
-			openerIdx -= 1
+			stackPos -= 1
 		}
 
 		if foundOpener < 0 {
+			openersBottom[bottomKey] = closerIdx - 1
+			if cOpen && cCnt > 0 {
+				delimStack.Push(closerIdx)
+			}
 			closerIdx += 1
 			continue
 		}
@@ -271,12 +340,19 @@ fun ResolveDelimiters(initialTokens: List[InlineToken]) -> ResolvedInlines {
 			Inline.Emphasis(innerNodes)
 		}
 
+		// Pop all inner openers between `foundOpener` and `closerIdx` from `delimStack`.
+		for delimStack.Len() > foundStackPos + 1 {
+			_ = delimStack.Pop()
+		}
+
 		// Collapse the matched pair in place to avoid copying the entire token list per match.
 		let remOpener = oCnt - useCnt
 		var writePos = foundOpener
 		if remOpener > 0 {
 			tokens[writePos] = InlineToken.Delim(cCh, remOpener, oOrig, oOpen, oClose)
 			writePos += 1
+		} else {
+			_ = delimStack.Pop()
 		}
 		tokens[writePos] = InlineToken.Node(wrapped, nodeDepth)
 		writePos += 1
@@ -300,5 +376,5 @@ fun ResolveDelimiters(initialTokens: List[InlineToken]) -> ResolvedInlines {
 		}
 	}
 
-	TokensToInlines(tokens, 0, tokens.Len())
+	TokensToInlines(tokens, 0, tLen)
 }

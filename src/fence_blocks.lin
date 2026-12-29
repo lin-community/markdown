@@ -52,20 +52,10 @@ fun TrimLeftSpacesTabs(s: String) -> String {
 }
 
 fun NormalizeInput(md: String) -> String {
-	let n = md.Len()
-	var clean = true
-	var scan: I64 = 0
-	for scan < n {
-		let b = md.ByteAt(scan)
-		if b == 0 as U8 || b == b'\r' {
-			clean = false
-			break
-		}
-		scan += 1
-	}
-	if clean {
+	if !NeedsInputNormalizeSimd(md) {
 		return md
 	}
+	let n = md.Len()
 	let sb = StringBuilder.WithCapacity(n)
 	var i = 0
 	var chunkStart = 0
@@ -101,24 +91,7 @@ fun NormalizeInput(md: String) -> String {
 }
 
 fun SplitLines(s: String) -> List[String] {
-	let out: List[String] = []
-	if s.Len() == 0 {
-		return out
-	}
-	var start = 0
-	var i = 0
-	let n = s.Len()
-	for i < n {
-		if s.ByteAt(i) == b'\n' {
-			out.Push(s[start..i])
-			start = i + 1
-		}
-		i += 1
-	}
-	if start < n {
-		out.Push(s[start..n])
-	}
-	out
+	SplitLinesSimd(s)
 }
 
 /// Returns `(indentColumns, byteIndexAfterWhitespace)` expanding tabs to 4-column stops.
@@ -169,8 +142,12 @@ fun StripColumns(line: String, maxCols: I64) -> String {
 }
 
 fun UnescapeBackslash(s: String) -> String {
+	let firstBs = FindByteSimd(s, 0, b'\\')
+	if firstBs < 0 {
+		return s
+	}
 	var needsUnescape = false
-	var scan: I64 = 0
+	var scan: I64 = firstBs
 	for scan < s.Len() {
 		if s.ByteAt(scan) == b'\\' && scan + 1 < s.Len() && IsAsciiPunct(s.ByteAt(scan + 1)) {
 			needsUnescape = true
@@ -545,12 +522,17 @@ fun CountTrailingBackslashes(s: String, beforeIdx: I64) -> I64 {
 
 @NoGC
 fun HasUnescapedPipe(line: String) -> Bool {
-	var i = 0
-	for i < line.Len() {
-		if line.ByteAt(i) == b'|' && CountTrailingBackslashes(line, i) % 2 == 0 {
+	var i: I64 = 0
+	let n = line.Len()
+	for i < n {
+		let hit = FindByteSimd(line, i, b'|')
+		if hit < 0 {
+			return false
+		}
+		if CountTrailingBackslashes(line, hit) % 2 == 0 {
 			return true
 		}
-		i += 1
+		i = hit + 1
 	}
 	false
 }

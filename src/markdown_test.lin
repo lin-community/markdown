@@ -722,3 +722,85 @@ fun TestEmptyInputAndZeroByteBoundary(t: ^testing.Test) {
 	t.Equal(ToHtml("`` `wrap` ``"), "<p><code>`wrap`</code></p>\n")
 	t.Equal(ToHtml("foo\r\nbar\rbaz\n"), "<p>foo\nbar\nbaz</p>\n")
 }
+
+@Test
+fun TestPathologicalEmphasisLinearNoQuadraticBlowup(t: ^testing.Test) {
+	// Classic CommonMark pathological emphasis cases that trigger O(N^2) without openersBottom.
+	let cases: Slice[String] = [
+		"a* ".Repeat(6000),
+		"*a ".Repeat(6000),
+		"a** ".Repeat(4000),
+		"a_ ".Repeat(6000),
+		"*_*_".Repeat(3000),
+		"~~a ".Repeat(4000),
+		"a` ".Repeat(6000),
+		"a\\*".Repeat(4000),
+		"均**不是**关键字 ".Repeat(200),
+	]
+	for src in cases {
+		let t0 = time.NowNanos()
+		let html = ToHtml(src)
+		let elapsed = time.NowNanos() - t0
+		t.Assert(
+			elapsed < 500_000_000,
+			"pathological emphasis must finish linearly (<500ms), got " + elapsed.ToString() + "ns",
+		)
+		t.Assert(html.Len() > 0)
+	}
+	// Verify CJK intraword double-asterisk strong still matches accurately with openersBottom.
+	t.Equal(ToHtml("均**不是**关键字"), "<p>均<strong>不是</strong>关键字</p>\n")
+	t.Equal(ToHtml("a**b**c**d**e"), "<p>a<strong>b</strong>c<strong>d</strong>e</p>\n")
+}
+
+@Test
+fun TestRenderIntoToHtmlIntoAndSimdEscapeBoundaries(t: ^testing.Test) {
+	let md = """
+		# Title <1>
+
+		Hello **world** & `code > 0` with [link](https://example.com "q").
+
+		| A | B |
+		|---|---|
+		| 1 | 2 |
+
+		"""
+	let blocks = Parse(md)
+	let opts = RenderOptions{ headingIds: true; xhtml: true }
+	let expect = RenderHtml(blocks, opts)
+
+	var dst: List[U8] = [b'[']
+	let n1 = RenderInto(blocks, opts, var dst)
+	dst.Push(b']')
+	t.Equal(n1, expect.Len())
+	t.Equal(String.FromBytes(dst), "[" + expect + "]")
+
+	dst.Clear()
+	let n2 = ToHtmlWithInto(md, opts, var dst)
+	t.Equal(n2, expect.Len())
+	t.Equal(String.FromBytes(dst), expect)
+
+	dst.Clear()
+	let n3 = ToHtmlInto(md, var dst)
+	t.Equal(n3, ToHtml(md).Len())
+	t.Equal(String.FromBytes(dst), ToHtml(md))
+
+	// Test SIMD HTML escape across every boundary offset 0..35.
+	var off: I64 = 0
+	for off <= 35 {
+		let sb = StringBuilder.WithCapacity(64)
+		var k: I64 = 0
+		for k < off {
+			sb.AppendByte(b'a' + (k % 26) as U8)
+			k += 1
+		}
+		sb.Append("<&>\"tail0123456789abcdef")
+		let raw = sb.Build()
+		let esc = EscapeHtml(raw)
+		dst.Clear()
+		let wn = EscapeHtmlInto(raw, var dst)
+		t.Equal(wn, esc.Len())
+		t.Equal(String.FromBytes(dst), esc)
+		t.Assert(esc.IndexOf("&lt;&amp;&gt;&quot;") != .None)
+		off += 1
+	}
+}
