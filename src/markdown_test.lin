@@ -94,12 +94,7 @@ fun TestIntrawordSnakeCaseAndInlineFormatting(t: ^testing.Test) {
 
 @Test
 fun TestMultiBacktickCodeSpansEscapesAndBreaks(t: ^testing.Test) {
-	let md = #"""
-		Use ``code with ` tick`` and `` `wrapped` `` plus \*literal\*!  
-		Line two\
-		Line three
-		Line four
-		"""#
+	let md = #"Use ``code with ` tick`` and `` `wrapped` `` plus \*literal\*!  \#nLine two\\#nLine three\#nLine four"#
 	let html = ToHtml(md)
 	t.Equal(html, """
 		<p>Use <code>code with ` tick</code> and <code>`wrapped`</code> plus *literal*!<br>
