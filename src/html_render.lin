@@ -1,4 +1,399 @@
+//! Safe HTML renderer, TOC extraction, and plain-text extraction for parsed Markdown ASTs.
+
 import std.strings
+
+fun RenderInlinesToList(dst: List[U8], inlines: List[Inline], opts: RenderOptions) {
+	for node in inlines {
+		match node {
+			.Text(s) => EscapeHtmlToList(dst, s)
+			.CodeSpan(s) => {
+				AppendRawStr(dst, "<code>")
+				EscapeHtmlToList(dst, s)
+				AppendRawStr(dst, "</code>")
+			}
+			.Emphasis(ch) => {
+				AppendRawStr(dst, "<em>")
+				RenderInlinesToList(dst, ch, opts)
+				AppendRawStr(dst, "</em>")
+			}
+			.Strong(ch) => {
+				AppendRawStr(dst, "<strong>")
+				RenderInlinesToList(dst, ch, opts)
+				AppendRawStr(dst, "</strong>")
+			}
+			.Strikethrough(ch) => {
+				AppendRawStr(dst, "<del>")
+				RenderInlinesToList(dst, ch, opts)
+				AppendRawStr(dst, "</del>")
+			}
+			.Link(ch, url, title) => {
+				let safeUrl = if opts.allowUnsafeUrls || IsSafeUrl(url) {
+					url
+				} else {
+					""
+				}
+				AppendRawStr(dst, "<a href=\"")
+				EscapeHtmlToList(dst, safeUrl)
+				AppendRawByte(dst, b'"')
+				if title != "" {
+					AppendRawStr(dst, " title=\"")
+					EscapeHtmlToList(dst, title)
+					AppendRawByte(dst, b'"')
+				}
+				AppendRawByte(dst, b'>')
+				RenderInlinesToList(dst, ch, opts)
+				AppendRawStr(dst, "</a>")
+			}
+			.Image(alt, url, title) => {
+				let safeUrl = if opts.allowUnsafeUrls || IsSafeUrl(url) {
+					url
+				} else {
+					""
+				}
+				AppendRawStr(dst, "<img src=\"")
+				EscapeHtmlToList(dst, safeUrl)
+				AppendRawStr(dst, #"" alt=""#)
+				EscapeHtmlToList(dst, alt)
+				AppendRawByte(dst, b'"')
+				if title != "" {
+					AppendRawStr(dst, " title=\"")
+					EscapeHtmlToList(dst, title)
+					AppendRawByte(dst, b'"')
+				}
+				if opts.xhtml {
+					AppendRawStr(dst, " />")
+				} else {
+					AppendRawByte(dst, b'>')
+				}
+			}
+			.HardBreak => {
+				if opts.xhtml {
+					AppendRawStr(dst, "<br />\n")
+				} else {
+					AppendRawStr(dst, "<br>\n")
+				}
+			}
+			.SoftBreak => AppendRawByte(dst, b'\n')
+		}
+	}
+}
+
+fun RenderSingleBlockToList(dst: List[U8], blk: Block, opts: RenderOptions) {
+	match blk {
+		.Heading(level, slug, inlines) => {
+			let lvl = if level < 1 {
+				1
+			} else if level > 6 {
+				6
+			} else {
+				level
+			}
+			AppendRawStr(dst, HeadingOpenTag(lvl))
+			if opts.headingIds && slug != "" {
+				AppendRawStr(dst, " id=\"")
+				EscapeHtmlToList(dst, slug)
+				AppendRawByte(dst, b'"')
+			}
+			AppendRawByte(dst, b'>')
+			RenderInlinesToList(dst, inlines, opts)
+			AppendRawStr(dst, HeadingCloseTag(lvl))
+		}
+		.Paragraph(inlines) => {
+			AppendRawStr(dst, "<p>")
+			RenderInlinesToList(dst, inlines, opts)
+			AppendRawStr(dst, "</p>\n")
+		}
+		.CodeBlock(info, code) => {
+			let lang = FirstWord(info)
+			if lang != "" {
+				AppendRawStr(dst, "<pre><code class=\"language-")
+				EscapeHtmlToList(dst, lang)
+				AppendRawStr(dst, "\">")
+			} else {
+				AppendRawStr(dst, "<pre><code>")
+			}
+			EscapeHtmlToList(dst, code)
+			AppendRawStr(dst, "</code></pre>\n")
+		}
+		.BlockQuote(children) => {
+			AppendRawStr(dst, "<blockquote>\n")
+			RenderBlocksToList(dst, children, opts)
+			AppendRawStr(dst, "</blockquote>\n")
+		}
+		.ListBlock(ordered, startNum, items) => {
+			if ordered {
+				if startNum != 1 {
+					AppendRawStr(dst, "<ol start=\"")
+					AppendRawStr(dst, startNum.ToString())
+					AppendRawStr(dst, "\">\n")
+				} else {
+					AppendRawStr(dst, "<ol>\n")
+				}
+			} else {
+				AppendRawStr(dst, "<ul>\n")
+			}
+			let tight = IsTightList(items)
+			for item in items {
+				AppendRawStr(dst, "<li>")
+				let prefix = match item.checked {
+					.Some(c) => CheckboxHtml(c, opts.xhtml)
+					.None => ""
+				}
+				if item.blocks.Len() == 0 {
+					if prefix != "" {
+						AppendRawStr(dst, prefix.TrimRight())
+					}
+					AppendRawStr(dst, "</li>\n")
+				} else if tight {
+					var emittedPrefix = false
+					var bi: I64 = 0
+					for bi < item.blocks.Len() {
+						match item.blocks[bi] {
+							.Paragraph(inlines) => {
+								if !emittedPrefix && prefix != "" {
+									AppendRawStr(dst, prefix)
+									emittedPrefix = true
+								}
+								RenderInlinesToList(dst, inlines, opts)
+								if bi + 1 < item.blocks.Len() {
+									AppendRawByte(dst, b'\n')
+								}
+							}
+							_ => {
+								if bi == 0 {
+									if prefix != "" {
+										AppendRawStr(dst, prefix)
+										emittedPrefix = true
+									}
+									AppendRawByte(dst, b'\n')
+								}
+								RenderSingleBlockToList(dst, item.blocks[bi], opts)
+							}
+						}
+						bi += 1
+					}
+					AppendRawStr(dst, "</li>\n")
+				} else {
+					AppendRawByte(dst, b'\n')
+					var emittedPrefix = false
+					for subBlk in item.blocks {
+						if !emittedPrefix && prefix != "" {
+							match subBlk {
+								.Paragraph(inlines) => {
+									AppendRawStr(dst, "<p>")
+									AppendRawStr(dst, prefix)
+									RenderInlinesToList(dst, inlines, opts)
+									AppendRawStr(dst, "</p>\n")
+									emittedPrefix = true
+									continue
+								}
+								_ => {
+									AppendRawStr(dst, prefix)
+									AppendRawByte(dst, b'\n')
+									emittedPrefix = true
+								}
+							}
+						}
+						RenderSingleBlockToList(dst, subBlk, opts)
+					}
+					AppendRawStr(dst, "</li>\n")
+				}
+			}
+			if ordered {
+				AppendRawStr(dst, "</ol>\n")
+			} else {
+				AppendRawStr(dst, "</ul>\n")
+			}
+		}
+		.Table(aligns, headers, rows) => {
+			AppendRawStr(dst, "<table>\n<thead>\n<tr>\n")
+			var col: I64 = 0
+			for col < headers.Len() {
+				let align = if col < aligns.Len() {
+					aligns[col]
+				} else {
+					TableAlign.None
+				}
+				AppendRawStr(dst, "<th")
+				AppendRawStr(dst, AlignAttr(align))
+				AppendRawByte(dst, b'>')
+				RenderInlinesToList(dst, headers[col], opts)
+				AppendRawStr(dst, "</th>\n")
+				col += 1
+			}
+			AppendRawStr(dst, "</tr>\n</thead>\n")
+			if rows.Len() > 0 {
+				AppendRawStr(dst, "<tbody>\n")
+				for row in rows {
+					AppendRawStr(dst, "<tr>\n")
+					var rCol: I64 = 0
+					let numCols = if aligns.Len() > 0 {
+						aligns.Len()
+					} else {
+						headers.Len()
+					}
+					for rCol < numCols {
+						let align = if rCol < aligns.Len() {
+							aligns[rCol]
+						} else {
+							TableAlign.None
+						}
+						AppendRawStr(dst, "<td")
+						AppendRawStr(dst, AlignAttr(align))
+						AppendRawByte(dst, b'>')
+						if rCol < row.Len() {
+							RenderInlinesToList(dst, row[rCol], opts)
+						}
+						AppendRawStr(dst, "</td>\n")
+						rCol += 1
+					}
+					AppendRawStr(dst, "</tr>\n")
+				}
+				AppendRawStr(dst, "</tbody>\n")
+			}
+			AppendRawStr(dst, "</table>\n")
+		}
+		.ThematicBreak => {
+			if opts.xhtml {
+				AppendRawStr(dst, "<hr />\n")
+			} else {
+				AppendRawStr(dst, "<hr>\n")
+			}
+		}
+	}
+}
+
+fun RenderBlocksToList(dst: List[U8], blocks: List[Block], opts: RenderOptions) {
+	for blk in blocks {
+		RenderSingleBlockToList(dst, blk, opts)
+	}
+}
+
+fun EstimateBlocksHtmlBytes(blocks: List[Block]) -> I64 {
+	var est: I64 = blocks.Len() * 64
+	for blk in blocks {
+		match blk {
+			.CodeBlock(_, code) => {
+				est += code.Len() + 32
+			}
+			.BlockQuote(ch) => {
+				est += EstimateBlocksHtmlBytes(ch) + 32
+			}
+			.ListBlock(_, _, items) => {
+				est += items.Len() * 48
+			}
+			.Table(_, headers, rows) => {
+				est += (rows.Len() + 1) * headers.Len() * 32
+			}
+			_ => {}
+		}
+	}
+	est
+}
+
+/// Renders a parsed `List[Block]` AST directly into caller-owned `dst` (single-buffer zero-re-copy),
+/// returning the number of UTF-8 HTML bytes appended.
+pub fun RenderInto(blocks: List[Block], opts: RenderOptions, var dst: List[U8]) -> I64 {
+	let startLen = dst.Len()
+	let est = EstimateBlocksHtmlBytes(blocks)
+	if dst.Cap() - startLen < est {
+		dst.Reserve(est)
+	}
+	RenderBlocksToList(dst, blocks, opts)
+	dst.Len() - startLen
+}
+
+/// Renders a parsed `List[Block]` AST into safe HTML according to `opts`.
+pub fun RenderHtml(blocks: List[Block], opts: RenderOptions) -> String {
+	let est = EstimateBlocksHtmlBytes(blocks)
+	var out = List[U8].WithCapacity(est)
+	_ = RenderInto(blocks, opts, var out)
+	String.FromBytes(out)
+}
+
+/// Parses `md` and renders safe HTML directly into caller-owned `dst` with `opts`, returning bytes appended.
+pub fun ToHtmlWithInto(md: String, opts: RenderOptions, var dst: List[U8]) -> I64 {
+	let startLen = dst.Len()
+	let est = md.Len() + md.Len() / 2 + 64
+	if dst.Cap() - startLen < est {
+		dst.Reserve(est)
+	}
+	let blocks = Parse(md)
+	RenderBlocksToList(dst, blocks, opts)
+	dst.Len() - startLen
+}
+
+/// Parses `md` and renders safe HTML directly into caller-owned `dst` with default options, returning bytes appended.
+pub fun ToHtmlInto(md: String, var dst: List[U8]) -> I64 {
+	ToHtmlWithInto(md, RenderOptions{}, var dst)
+}
+
+/// Parses `md` and renders it to safe HTML with default `RenderOptions` (XSS sanitization enabled).
+pub fun ToHtml(md: String) -> String {
+	let est = md.Len() + md.Len() / 2 + 64
+	var out = List[U8].WithCapacity(est)
+	_ = ToHtmlWithInto(md, RenderOptions{}, var out)
+	String.FromBytes(out)
+}
+
+// ============================================================================
+// TOC & Plain-Text Extraction Utilities
+// ============================================================================
+
+/// Extracts plain text from a list of `Inline` AST nodes.
+pub fun InlinePlainText(inlines: List[Inline]) -> String {
+	if inlines.Len() == 1 {
+		match inlines[0] {
+			.Text(s) => return s
+			.CodeSpan(s) => return s
+			_ => {}
+		}
+	}
+	let sb = StringBuilder.WithCapacity(32)
+	AppendInlinePlainText(sb, inlines)
+	sb.Build()
+}
+
+fun AppendInlinePlainText(sb: StringBuilder, inlines: List[Inline]) {
+	for node in inlines {
+		match node {
+			.Text(s) => sb.Append(s)
+			.CodeSpan(s) => sb.Append(s)
+			.Emphasis(ch) => AppendInlinePlainText(sb, ch)
+			.Strong(ch) => AppendInlinePlainText(sb, ch)
+			.Strikethrough(ch) => AppendInlinePlainText(sb, ch)
+			.Link(ch, _, _) => AppendInlinePlainText(sb, ch)
+			.Image(alt, _, _) => sb.Append(alt)
+			.HardBreak => sb.AppendByte(b'\n')
+			.SoftBreak => sb.AppendByte(b'\n')
+		}
+	}
+}
+
+fun CollectToc(blocks: List[Block], out: List[TocEntry]) {
+	for blk in blocks {
+		match blk {
+			.Heading(level, slug, inlines) => {
+				let title = InlinePlainText(inlines).Replace("\n", " ").Trim()
+				out.Push(TocEntry{ level: level; slug: slug; title: title })
+			}
+			.BlockQuote(children) => CollectToc(children, out)
+			.ListBlock(_, _, items) => {
+				for item in items {
+					CollectToc(item.blocks, out)
+				}
+			}
+			_ => {}
+		}
+	}
+}
+
+/// Extracts all headings in document order into a Table of Contents (`List[TocEntry]`).
+pub fun ExtractToc(blocks: List[Block]) -> List[TocEntry] {
+	let out: List[TocEntry] = []
+	CollectToc(blocks, out)
+	out
+}
 
 /// Extracts human-readable plain text from a `List[Block]` AST, stripping all Markdown formatting.
 pub fun ToPlainText(blocks: List[Block]) -> String {

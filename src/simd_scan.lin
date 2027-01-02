@@ -238,6 +238,7 @@ fun AppendRawStr(dst: List[U8], s: String) {
 }
 
 /// Appends a single byte into `dst`.
+@Inline
 fun AppendRawByte(dst: List[U8], b: U8) {
 	dst.Push(b)
 }
